@@ -1,6 +1,6 @@
 {
   "$schema": "./sources_registry_schema.json",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "project": "HomePilot Market Intelligence Researcher",
   "sources": [
     {
@@ -14,10 +14,23 @@
         "mode": "map_then_crawl",
         "max_depth": 3,
         "page_limit": 100,
-        "include_paths": ["/property", "/for-sale", "/new-homes"],
-        "exclude_paths": ["/login", "/register", "/terms", "/privacy"]
+        "include_paths": [
+          "/property",
+          "/for-sale",
+          "/new-homes"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/register",
+          "/terms",
+          "/privacy"
+        ]
       },
-      "tags": ["listings", "market_trends", "pricing"]
+      "tags": [
+        "listings",
+        "market_trends",
+        "pricing"
+      ]
     },
     {
       "id": "proper_meath_navan",
@@ -30,10 +43,17 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 50,
-        "include_paths": ["/county/Meath"],
+        "include_paths": [
+          "/county/Meath"
+        ],
         "exclude_paths": []
       },
-      "tags": ["regional_pricing", "commuter_belt", "meath", "navan"]
+      "tags": [
+        "regional_pricing",
+        "commuter_belt",
+        "meath",
+        "navan"
+      ]
     },
     {
       "id": "myplan_ie",
@@ -47,7 +67,12 @@
         "api_endpoint": "https://www.myplan.ie/viewer/",
         "dataset_type": "planning_zoning"
       },
-      "tags": ["zoning", "planning", "land_use", "local_area_plans"]
+      "tags": [
+        "zoning",
+        "planning",
+        "land_use",
+        "local_area_plans"
+      ]
     },
     {
       "id": "property_price_register",
@@ -61,7 +86,11 @@
         "dataset_format": "csv",
         "source_entity": "Property Services Regulatory Authority"
       },
-      "tags": ["sold_prices", "stamp_duty", "historical_transactions"]
+      "tags": [
+        "sold_prices",
+        "stamp_duty",
+        "historical_transactions"
+      ]
     },
     {
       "id": "lda_projects",
@@ -74,10 +103,16 @@
         "mode": "crawl",
         "max_depth": 3,
         "page_limit": 100,
-        "include_paths": ["/projects"],
+        "include_paths": [
+          "/projects"
+        ],
         "exclude_paths": []
       },
-      "tags": ["affordable_housing", "state_land", "cost_rental"]
+      "tags": [
+        "affordable_housing",
+        "state_land",
+        "cost_rental"
+      ]
     },
     {
       "id": "ccpc_homebuyers_guides",
@@ -90,10 +125,21 @@
         "mode": "map_then_crawl",
         "max_depth": 3,
         "page_limit": 150,
-        "include_paths": ["/manage-your-money/buying-a-home", "/manage-your-money/mortgages"],
-        "exclude_paths": ["/buying-a-car", "/scams", "/business"]
+        "include_paths": [
+          "/manage-your-money/buying-a-home",
+          "/manage-your-money/mortgages"
+        ],
+        "exclude_paths": [
+          "/buying-a-car",
+          "/scams",
+          "/business"
+        ]
       },
-      "tags": ["consumer_protection", "mortgage_guides", "first_time_buyer_rights"]
+      "tags": [
+        "consumer_protection",
+        "mortgage_guides",
+        "first_time_buyer_rights"
+      ]
     },
     {
       "id": "gov_housing",
@@ -106,10 +152,21 @@
         "mode": "map_then_crawl",
         "max_depth": 3,
         "page_limit": 200,
-        "include_paths": ["/en/department-of-housing", "/en/press-releases", "/en/publication"],
-        "exclude_paths": ["/en/search"]
+        "include_paths": [
+          "/en/department-of-housing",
+          "/en/press-releases",
+          "/en/publication"
+        ],
+        "exclude_paths": [
+          "/en/search"
+        ]
       },
-      "tags": ["housing_for_all", "legislation", "policy_announcements", "grants"]
+      "tags": [
+        "housing_for_all",
+        "legislation",
+        "policy_announcements",
+        "grants"
+      ]
     },
     {
       "id": "citizens_info_housing",
@@ -122,10 +179,21 @@
         "mode": "map_then_crawl",
         "max_depth": 3,
         "page_limit": 250,
-        "include_paths": ["/en/housing/owning-a-home", "/en/housing/planning-permission", "/en/housing/housing-grants-and-schemes"],
-        "exclude_paths": ["/en/housing/renting-a-home/tenants-rights-and-obligations"]
+        "include_paths": [
+          "/en/housing/owning-a-home",
+          "/en/housing/planning-permission",
+          "/en/housing/housing-grants-and-schemes"
+        ],
+        "exclude_paths": [
+          "/en/housing/renting-a-home/tenants-rights-and-obligations"
+        ]
       },
-      "tags": ["schemes", "local_authority_loans", "first_home_scheme", "help_to_buy"]
+      "tags": [
+        "schemes",
+        "local_authority_loans",
+        "first_home_scheme",
+        "help_to_buy"
+      ]
     },
     {
       "id": "citizens_info_employment",
@@ -138,10 +206,17 @@
         "mode": "map_then_crawl",
         "max_depth": 2,
         "page_limit": 100,
-        "include_paths": ["/en/employment/types-of-employment", "/en/employment/employment-rights-and-conditions"],
+        "include_paths": [
+          "/en/employment/types-of-employment",
+          "/en/employment/employment-rights-and-conditions"
+        ],
         "exclude_paths": []
       },
-      "tags": ["probation", "income_verification", "contract_types"]
+      "tags": [
+        "probation",
+        "income_verification",
+        "contract_types"
+      ]
     },
     {
       "id": "revenue_property",
@@ -154,14 +229,23 @@
         "mode": "map_then_crawl",
         "max_depth": 3,
         "page_limit": 150,
-        "include_paths": ["/en/property/help-to-buy-incentive", "/en/property/local-property-tax", "/en/property/stamp-duty"],
+        "include_paths": [
+          "/en/property/help-to-buy-incentive",
+          "/en/property/local-property-tax",
+          "/en/property/stamp-duty"
+        ],
         "exclude_paths": []
       },
-      "tags": ["help_to_buy", "tax_relief", "stamp_duty", "lpt"]
+      "tags": [
+        "help_to_buy",
+        "tax_relief",
+        "stamp_duty",
+        "lpt"
+      ]
     },
     {
       "id": "osi_arcgis_housing",
-      "name": "Tailte Éireann / OSi Open Data - Housing & Zoning",
+      "name": "Tailte \u00c9ireann / OSi Open Data - Housing & Zoning",
       "url": "https://data-osi.opendata.arcgis.com/search?categories=%252Fcategories%252Fhousing%2520and%2520zoning",
       "ecosystem": "Geographic and planning intelligence",
       "connector_type": "api_or_dataset",
@@ -171,7 +255,12 @@
         "api_endpoint": "https://data-osi.opendata.arcgis.com/api/v3",
         "dataset_type": "arcgis_geospatial"
       },
-      "tags": ["spatial", "boundaries", "planning_zones", "open_data"]
+      "tags": [
+        "spatial",
+        "boundaries",
+        "planning_zones",
+        "open_data"
+      ]
     },
     {
       "id": "epa_geonetwork",
@@ -185,7 +274,12 @@
         "api_endpoint": "https://gis.epa.ie/geonetwork/srv/eng/csw",
         "dataset_type": "environmental_constraints"
       },
-      "tags": ["flooding", "water_quality", "environmental_risk", "zoning_restrictions"]
+      "tags": [
+        "flooding",
+        "water_quality",
+        "environmental_risk",
+        "zoning_restrictions"
+      ]
     },
     {
       "id": "dng_begley",
@@ -198,10 +292,17 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 50,
-        "include_paths": ["/property", "/residential"],
+        "include_paths": [
+          "/property",
+          "/residential"
+        ],
         "exclude_paths": []
       },
-      "tags": ["midlands", "athlone", "regional_prices"]
+      "tags": [
+        "midlands",
+        "athlone",
+        "regional_prices"
+      ]
     },
     {
       "id": "daft_ie",
@@ -214,10 +315,22 @@
         "mode": "targeted_crawl",
         "max_depth": 2,
         "page_limit": 100,
-        "include_paths": ["/report", "/property-for-sale/ireland", "/new-homes-for-sale"],
-        "exclude_paths": ["/commercial", "/overseas", "/parking"]
+        "include_paths": [
+          "/report",
+          "/property-for-sale/ireland",
+          "/new-homes-for-sale"
+        ],
+        "exclude_paths": [
+          "/commercial",
+          "/overseas",
+          "/parking"
+        ]
       },
-      "tags": ["quarterly_reports", "market_index", "asking_prices"]
+      "tags": [
+        "quarterly_reports",
+        "market_index",
+        "asking_prices"
+      ]
     },
     {
       "id": "sherry_fitzgerald",
@@ -230,10 +343,18 @@
         "mode": "map_then_crawl",
         "max_depth": 3,
         "page_limit": 100,
-        "include_paths": ["/research-and-insights", "/buying-a-home", "/new-homes"],
+        "include_paths": [
+          "/research-and-insights",
+          "/buying-a-home",
+          "/new-homes"
+        ],
         "exclude_paths": []
       },
-      "tags": ["market_reports", "new_homes", "estate_agent_insights"]
+      "tags": [
+        "market_reports",
+        "new_homes",
+        "estate_agent_insights"
+      ]
     },
     {
       "id": "savills_ireland",
@@ -246,10 +367,19 @@
         "mode": "map_then_crawl",
         "max_depth": 3,
         "page_limit": 100,
-        "include_paths": ["/insight-and-opinion", "/find-a-property/residential-property/new-developments"],
-        "exclude_paths": ["/commercial"]
+        "include_paths": [
+          "/insight-and-opinion",
+          "/find-a-property/residential-property/new-developments"
+        ],
+        "exclude_paths": [
+          "/commercial"
+        ]
       },
-      "tags": ["prime_residential", "research_reports", "development_insights"]
+      "tags": [
+        "prime_residential",
+        "research_reports",
+        "development_insights"
+      ]
     },
     {
       "id": "rea_ireland",
@@ -262,10 +392,16 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 80,
-        "include_paths": ["/news", "/buying"],
+        "include_paths": [
+          "/news",
+          "/buying"
+        ],
         "exclude_paths": []
       },
-      "tags": ["rea_average_house_price_survey", "regional_sentiment"]
+      "tags": [
+        "rea_average_house_price_survey",
+        "regional_sentiment"
+      ]
     },
     {
       "id": "knight_frank_ireland",
@@ -278,10 +414,16 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 80,
-        "include_paths": ["/research", "/new-homes"],
+        "include_paths": [
+          "/research",
+          "/new-homes"
+        ],
         "exclude_paths": []
       },
-      "tags": ["residential_research", "new_homes"]
+      "tags": [
+        "residential_research",
+        "new_homes"
+      ]
     },
     {
       "id": "lisney",
@@ -294,10 +436,16 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 80,
-        "include_paths": ["/research", "/residential"],
+        "include_paths": [
+          "/research",
+          "/residential"
+        ],
         "exclude_paths": []
       },
-      "tags": ["market_commentary", "buyer_demographics"]
+      "tags": [
+        "market_commentary",
+        "buyer_demographics"
+      ]
     },
     {
       "id": "myhome_ie",
@@ -310,10 +458,18 @@
         "mode": "targeted_crawl",
         "max_depth": 2,
         "page_limit": 100,
-        "include_paths": ["/reports", "/advice", "/residential/new-homes"],
+        "include_paths": [
+          "/reports",
+          "/advice",
+          "/residential/new-homes"
+        ],
         "exclude_paths": []
       },
-      "tags": ["quarterly_market_report", "price_inflation", "asking_prices"]
+      "tags": [
+        "quarterly_market_report",
+        "price_inflation",
+        "asking_prices"
+      ]
     },
     {
       "id": "hooke_macdonald",
@@ -326,10 +482,16 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 80,
-        "include_paths": ["/new-homes", "/research"],
+        "include_paths": [
+          "/new-homes",
+          "/research"
+        ],
         "exclude_paths": []
       },
-      "tags": ["new_homes_specialists", "development_pipeline"]
+      "tags": [
+        "new_homes_specialists",
+        "development_pipeline"
+      ]
     },
     {
       "id": "breagh_top20_developers",
@@ -343,7 +505,11 @@
         "max_depth": 1,
         "page_limit": 1
       },
-      "tags": ["industry_landscape", "top_developers", "supply_capacity"]
+      "tags": [
+        "industry_landscape",
+        "top_developers",
+        "supply_capacity"
+      ]
     },
     {
       "id": "glenveagh_developments",
@@ -356,10 +522,16 @@
         "mode": "crawl",
         "max_depth": 3,
         "page_limit": 120,
-        "include_paths": ["/developments"],
+        "include_paths": [
+          "/developments"
+        ],
         "exclude_paths": []
       },
-      "tags": ["first_time_buyer_homes", "suburban_supply", "phase_launches"]
+      "tags": [
+        "first_time_buyer_homes",
+        "suburban_supply",
+        "phase_launches"
+      ]
     },
     {
       "id": "evara_homes",
@@ -372,10 +544,16 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 60,
-        "include_paths": ["/developments", "/projects"],
+        "include_paths": [
+          "/developments",
+          "/projects"
+        ],
         "exclude_paths": []
       },
-      "tags": ["residential_developments", "new_homes"]
+      "tags": [
+        "residential_developments",
+        "new_homes"
+      ]
     },
     {
       "id": "cairn_homes",
@@ -388,10 +566,16 @@
         "mode": "crawl",
         "max_depth": 3,
         "page_limit": 120,
-        "include_paths": ["/new-homes"],
+        "include_paths": [
+          "/new-homes"
+        ],
         "exclude_paths": []
       },
-      "tags": ["large_scale_residential", "starter_homes", "dublin_commuter"]
+      "tags": [
+        "large_scale_residential",
+        "starter_homes",
+        "dublin_commuter"
+      ]
     },
     {
       "id": "seven_mills",
@@ -404,10 +588,19 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 50,
-        "include_paths": ["/homes", "/masterplan", "/updates"],
+        "include_paths": [
+          "/homes",
+          "/masterplan",
+          "/updates"
+        ],
         "exclude_paths": []
       },
-      "tags": ["masterplan", "clondalkin", "lucan", "new_town"]
+      "tags": [
+        "masterplan",
+        "clondalkin",
+        "lucan",
+        "new_town"
+      ]
     },
     {
       "id": "oflynn_group",
@@ -420,10 +613,17 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 60,
-        "include_paths": ["/residential", "/projects"],
+        "include_paths": [
+          "/residential",
+          "/projects"
+        ],
         "exclude_paths": []
       },
-      "tags": ["cork", "dublin", "residential_pipelines"]
+      "tags": [
+        "cork",
+        "dublin",
+        "residential_pipelines"
+      ]
     },
     {
       "id": "ballymore_group",
@@ -436,10 +636,16 @@
         "mode": "crawl",
         "max_depth": 3,
         "page_limit": 80,
-        "include_paths": ["/project"],
+        "include_paths": [
+          "/project"
+        ],
         "exclude_paths": []
       },
-      "tags": ["urban_regeneration", "dublin_docklands", "kildare"]
+      "tags": [
+        "urban_regeneration",
+        "dublin_docklands",
+        "kildare"
+      ]
     },
     {
       "id": "round_tower_capital",
@@ -452,10 +658,15 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 40,
-        "include_paths": ["/our-projects"],
+        "include_paths": [
+          "/our-projects"
+        ],
         "exclude_paths": []
       },
-      "tags": ["residential_investment", "development_funding"]
+      "tags": [
+        "residential_investment",
+        "development_funding"
+      ]
     },
     {
       "id": "twinlite",
@@ -468,10 +679,16 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 50,
-        "include_paths": ["/projects"],
+        "include_paths": [
+          "/projects"
+        ],
         "exclude_paths": []
       },
-      "tags": ["residential", "tyrrelstown", "dublin"]
+      "tags": [
+        "residential",
+        "tyrrelstown",
+        "dublin"
+      ]
     },
     {
       "id": "lioncor",
@@ -484,10 +701,16 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 60,
-        "include_paths": ["/developments", "/news"],
+        "include_paths": [
+          "/developments",
+          "/news"
+        ],
         "exclude_paths": []
       },
-      "tags": ["sustainable_homes", "new_communities"]
+      "tags": [
+        "sustainable_homes",
+        "new_communities"
+      ]
     },
     {
       "id": "dres_properties",
@@ -500,10 +723,15 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 60,
-        "include_paths": ["/projects"],
+        "include_paths": [
+          "/projects"
+        ],
         "exclude_paths": []
       },
-      "tags": ["residential_developments", "starter_homes"]
+      "tags": [
+        "residential_developments",
+        "starter_homes"
+      ]
     },
     {
       "id": "park_developments",
@@ -516,10 +744,16 @@
         "mode": "crawl",
         "max_depth": 2,
         "page_limit": 60,
-        "include_paths": ["/residential"],
+        "include_paths": [
+          "/residential"
+        ],
         "exclude_paths": []
       },
-      "tags": ["residential", "clay_farm", "leopardstown"]
+      "tags": [
+        "residential",
+        "clay_farm",
+        "leopardstown"
+      ]
     },
     {
       "id": "mcgarrell_reilly",
@@ -532,10 +766,17 @@
         "mode": "targeted_crawl",
         "max_depth": 2,
         "page_limit": 50,
-        "include_paths": ["/residential"],
+        "include_paths": [
+          "/residential"
+        ],
         "exclude_paths": []
       },
-      "tags": ["residential_search", "homes", "meath", "dublin"]
+      "tags": [
+        "residential_search",
+        "homes",
+        "meath",
+        "dublin"
+      ]
     },
     {
       "id": "fb_ftb_ireland_community",
@@ -548,10 +789,1475 @@
         "mode": "targeted_crawl",
         "max_depth": 1,
         "page_limit": 30,
-        "include_paths": ["/groups/firsttimebuyersireland"],
-        "exclude_paths": ["/ads", "/login", "/recover"]
+        "include_paths": [
+          "/groups/firsttimebuyersireland"
+        ],
+        "exclude_paths": [
+          "/ads",
+          "/login",
+          "/recover"
+        ]
       },
-      "tags": ["first_time_buyers", "facebook_community", "buyer_sentiment", "homepilot_community"]
+      "tags": [
+        "first_time_buyers",
+        "facebook_community",
+        "buyer_sentiment",
+        "homepilot_community"
+      ]
+    },
+    {
+      "id": "council_dublin_city",
+      "name": "Dublin City Council",
+      "url": "https://www.dublincity.ie/residential/housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning",
+          "/residential"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "dublin",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_fingal",
+      "name": "Fingal County Council",
+      "url": "https://www.fingal.ie/housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "fingal",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_south_dublin",
+      "name": "South Dublin County Council",
+      "url": "https://www.sdcc.ie/en/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "south_dublin",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_dlr",
+      "name": "D\u00fan Laoghaire-Rathdown County Council",
+      "url": "https://www.dlrcoco.ie/housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "dlr",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_meath",
+      "name": "Meath County Council",
+      "url": "https://www.meath.ie/council/council-services/housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "meath",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_kildare",
+      "name": "Kildare County Council",
+      "url": "https://kildarecoco.ie/Housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/Housing",
+          "/Planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "kildare",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_wicklow",
+      "name": "Wicklow County Council",
+      "url": "https://www.wicklow.ie/Living/Services/Housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/Housing",
+          "/Planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "wicklow",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_louth",
+      "name": "Louth County Council",
+      "url": "https://www.louthcoco.ie/en/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "louth",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_laois",
+      "name": "Laois County Council",
+      "url": "https://laois.ie/departments/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "laois",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_offaly",
+      "name": "Offaly County Council",
+      "url": "https://www.offaly.ie/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "offaly",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_westmeath",
+      "name": "Westmeath County Council",
+      "url": "https://www.westmeathcoco.ie/en/ourservices/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "westmeath",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_longford",
+      "name": "Longford County Council",
+      "url": "https://www.longfordcoco.ie/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "longford",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_kilkenny",
+      "name": "Kilkenny County Council",
+      "url": "https://www.kilkennycoco.ie/eng/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "kilkenny",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_carlow",
+      "name": "Carlow County Council",
+      "url": "https://carlow.ie/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "carlow",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_wexford",
+      "name": "Wexford County Council",
+      "url": "https://www.wexfordcoco.ie/housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "leinster",
+        "wexford",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_cork_city",
+      "name": "Cork City Council",
+      "url": "https://www.corkcity.ie/en/council-services/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "munster",
+        "cork_city",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_cork_county",
+      "name": "Cork County Council",
+      "url": "https://www.corkcoco.ie/en/resident/housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "munster",
+        "cork_county",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_limerick",
+      "name": "Limerick City and County Council",
+      "url": "https://www.limerick.ie/council/services/housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "munster",
+        "limerick",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_waterford",
+      "name": "Waterford City and County Council",
+      "url": "https://www.waterfordcouncil.ie/departments/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "munster",
+        "waterford",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_kerry",
+      "name": "Kerry County Council",
+      "url": "https://www.kerrycoco.ie/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "munster",
+        "kerry",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_clare",
+      "name": "Clare County Council",
+      "url": "https://www.clarecoco.ie/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "munster",
+        "clare",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_tipperary",
+      "name": "Tipperary County Council",
+      "url": "https://www.tipperarycoco.ie/housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "munster",
+        "tipperary",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_galway_city",
+      "name": "Galway City Council",
+      "url": "https://www.galwaycity.ie/housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "connacht",
+        "galway_city",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_galway_county",
+      "name": "Galway County Council",
+      "url": "https://www.galway.ie/en/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "connacht",
+        "galway_county",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_mayo",
+      "name": "Mayo County Council",
+      "url": "https://www.mayo.ie/housing",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "connacht",
+        "mayo",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_roscommon",
+      "name": "Roscommon County Council",
+      "url": "https://www.roscommoncoco.ie/en/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "connacht",
+        "roscommon",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_sligo",
+      "name": "Sligo County Council",
+      "url": "https://www.sligococo.ie/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "connacht",
+        "sligo",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_leitrim",
+      "name": "Leitrim County Council",
+      "url": "https://www.leitrimcoco.ie/eng/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "connacht",
+        "leitrim",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_donegal",
+      "name": "Donegal County Council",
+      "url": "https://www.donegalcoco.ie/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "ulster",
+        "donegal",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_cavan",
+      "name": "Cavan County Council",
+      "url": "https://www.cavancoco.ie/services/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "ulster",
+        "cavan",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "council_monaghan",
+      "name": "Monaghan County Council",
+      "url": "https://www.monaghan.ie/housing/",
+      "ecosystem": "Local authority housing & planning",
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/housing",
+          "/planning"
+        ],
+        "exclude_paths": [
+          "/roads",
+          "/environment",
+          "/recreation",
+          "/news/archived"
+        ]
+      },
+      "tags": [
+        "local_authority",
+        "ulster",
+        "monaghan",
+        "affordable_housing",
+        "lahl",
+        "grants"
+      ]
+    },
+    {
+      "id": "lender_aib",
+      "name": "AIB Mortgages Ireland",
+      "url": "https://aib.ie/our-products/mortgages/mortgage-interest-rates",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/our-products/mortgages"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "retail_lender",
+        "mortgage_rates",
+        "aib",
+        "green_mortgage"
+      ]
+    },
+    {
+      "id": "lender_boi",
+      "name": "Bank of Ireland Mortgages",
+      "url": "https://personalbanking.bankofireland.com/borrow/mortgages/rates/",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/borrow/mortgages"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "retail_lender",
+        "mortgage_rates",
+        "boi",
+        "green_mortgage"
+      ]
+    },
+    {
+      "id": "lender_ptsb",
+      "name": "Permanent TSB (PTSB) Mortgages",
+      "url": "https://www.ptsb.ie/mortgages/mortgage-interest-rates/",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/mortgages"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "retail_lender",
+        "mortgage_rates",
+        "ptsb",
+        "cashback"
+      ]
+    },
+    {
+      "id": "lender_avant",
+      "name": "Avant Money Mortgages",
+      "url": "https://www.avantmoney.ie/mortgages",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/mortgages"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "retail_lender",
+        "mortgage_rates",
+        "avant_money",
+        "broker_channel"
+      ]
+    },
+    {
+      "id": "lender_ebs",
+      "name": "EBS Mortgages Ireland",
+      "url": "https://www.ebs.ie/mortgages/mortgage-interest-rates",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/mortgages"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "retail_lender",
+        "mortgage_rates",
+        "ebs",
+        "cashback"
+      ]
+    },
+    {
+      "id": "lender_haven",
+      "name": "Haven Mortgages",
+      "url": "https://www.havenmortgages.ie/mortgage-rates",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/mortgage-rates"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "retail_lender",
+        "mortgage_rates",
+        "haven",
+        "broker_channel"
+      ]
+    },
+    {
+      "id": "lender_ics",
+      "name": "ICS Mortgages",
+      "url": "https://www.icsmortgages.ie/mortgages/rates",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/mortgages"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "retail_lender",
+        "mortgage_rates",
+        "ics"
+      ]
+    },
+    {
+      "id": "lender_finance_ireland",
+      "name": "Finance Ireland Mortgages",
+      "url": "https://www.financeireland.ie/residential-mortgages/",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/residential-mortgages"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "retail_lender",
+        "mortgage_rates",
+        "finance_ireland"
+      ]
+    },
+    {
+      "id": "cu_cuda_solution_centre",
+      "name": "CUDA Credit Union Mortgage Network",
+      "url": "https://www.cuda.ie/",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "weekly",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "credit_union",
+        "mortgage_rates",
+        "cuda"
+      ]
+    },
+    {
+      "id": "cu_metamo",
+      "name": "Metamo Credit Union Network",
+      "url": "https://www.metamo.ie/",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "weekly",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "credit_union",
+        "mortgage_rates",
+        "metamo"
+      ]
+    },
+    {
+      "id": "cu_irish_league",
+      "name": "Irish League of Credit Unions (ILCU) Mortgages",
+      "url": "https://www.creditunion.ie/what-we-offer/mortgages/",
+      "ecosystem": "Mortgage provider rate intelligence",
+      "tier": 2,
+      "connector_type": "firecrawl",
+      "cadence": "weekly",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/what-we-offer/mortgages"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "credit_union",
+        "mortgage_rates",
+        "ilcu"
+      ]
+    },
+    {
+      "id": "stat_irish_statute_book",
+      "name": "Irish Statute Book (eISB)",
+      "url": "https://www.irishstatutebook.ie/",
+      "ecosystem": "Government and policy intelligence",
+      "tier": 1,
+      "connector_type": "exa_and_firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/eli"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "statutory",
+        "legislation",
+        "tier_1"
+      ]
+    },
+    {
+      "id": "stat_central_bank_mortgage",
+      "name": "Central Bank of Ireland Mortgage Measures",
+      "url": "https://www.centralbank.ie/financial-system/financial-stability/macro-prudential-policy/mortgage-measures",
+      "ecosystem": "Government and policy intelligence",
+      "tier": 1,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/financial-system",
+          "/consumer-hub"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "statutory",
+        "macroprudential",
+        "lti",
+        "ltv",
+        "tier_1"
+      ]
+    },
+    {
+      "id": "stat_first_home_scheme",
+      "name": "First Home Scheme Ireland",
+      "url": "https://www.firsthomescheme.ie/",
+      "ecosystem": "Government and policy intelligence",
+      "tier": 1,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/about",
+          "/product-type"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "statutory",
+        "first_home_scheme",
+        "price_caps",
+        "tier_1"
+      ]
+    },
+    {
+      "id": "stat_lahl",
+      "name": "Local Authority Home Loan (LAHL)",
+      "url": "https://localauthorityhomeloan.ie/",
+      "ecosystem": "Government and policy intelligence",
+      "tier": 1,
+      "connector_type": "firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/eligibility",
+          "/information"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "statutory",
+        "lahl",
+        "local_authority",
+        "tier_1"
+      ]
+    },
+    {
+      "id": "stat_an_coimisiun_pleanala",
+      "name": "An Coimisiun Pleanala (An Bord Pleanala)",
+      "url": "https://www.pleanala.ie/en-ie/home",
+      "ecosystem": "Geographic and planning intelligence",
+      "tier": 1,
+      "connector_type": "exa_and_firecrawl",
+      "cadence": "daily",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/en-ie/case",
+          "/en-ie/decisions"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "statutory",
+        "planning_appeals",
+        "abp",
+        "tier_1"
+      ]
+    },
+    {
+      "id": "stat_cso_housing",
+      "name": "Central Statistics Office (CSO) Housing",
+      "url": "https://www.cso.ie/en/statistics/housingandhouseholds/",
+      "ecosystem": "Government and policy intelligence",
+      "tier": 1,
+      "connector_type": "api_or_dataset",
+      "cadence": "weekly",
+      "discovery": {
+        "mode": "targeted_crawl",
+        "max_depth": 2,
+        "page_limit": 50,
+        "include_paths": [
+          "/en/statistics/housingandhouseholds"
+        ],
+        "exclude_paths": [
+          "/login",
+          "/careers",
+          "/privacy",
+          "/cookies"
+        ]
+      },
+      "tags": [
+        "statutory",
+        "cso",
+        "rppi",
+        "tier_1"
+      ]
     }
   ]
 }

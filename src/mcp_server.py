@@ -21,9 +21,13 @@ from mcp.server.mcpserver import MCPServer
 from src.storage.repository import IntelligenceRepository
 from src.connectors.api_connectors import PropertyPriceRegisterConnector, CSOStatConnector
 from src.connectors.firecrawl_connector import FirecrawlConnector
+from src.connectors.exa_connector import ExaConnector
 from src.connectors.reddit_connector import RedditConnector
+from src.coordination.mesh_director import MeshDirector
 from src.intelligence.grok_service import GrokService
 from src.intelligence.daily_briefing import DailyBriefingGenerator
+from src.intelligence.readiness_scorer import PlatformReadinessScorer
+from src.intelligence.claim_engine import ClaimEvidenceEngine
 from src.models.research import ResearchObjective
 from src.models.asset import GeneratedAsset, AssetPayload
 
@@ -35,8 +39,12 @@ repo = IntelligenceRepository()
 ppr_conn = PropertyPriceRegisterConnector()
 cso_conn = CSOStatConnector()
 firecrawl_conn = FirecrawlConnector()
+exa_conn = ExaConnector(repository=repo)
 reddit_conn = RedditConnector()
-grok_svc = GrokService()
+mesh_director = MeshDirector(firecrawl_connector=firecrawl_conn, exa_connector=exa_conn, repository=repo)
+claim_eng = ClaimEvidenceEngine(repository=repo, mesh_director=mesh_director)
+mesh_director.claim_engine = claim_eng
+grok_svc = GrokService(mesh_director=mesh_director)
 daily_gen = DailyBriefingGenerator(repository=repo)
 
 @server.tool()
@@ -609,6 +617,74 @@ def synthesize_x_discourse(
         
     intel = grok_svc.synthesize_strategic_x_intelligence(topic=focus_topic, county=county)
     return intel.model_dump()
+
+
+@server.tool()
+def get_platform_readiness_score() -> Dict[str, Any]:
+    """Audit and return the live 5-dimension Platform Readiness Score, Atlas M0 efficiency stats, and Synapse Mesh queue telemetry."""
+    return {
+        "readiness": PlatformReadinessScorer.evaluate(),
+        "atlas_m0_storage": repo.get_storage_efficiency_stats(),
+        "synapse_queue": mesh_director.synapse.get_queue_stats()
+    }
+
+
+@server.tool()
+def exa_neural_search(
+    query: str,
+    include_domains: Optional[List[str]] = None,
+    num_results: int = 5,
+    enqueue_to_mesh: bool = True
+) -> Dict[str, Any]:
+    """Perform dense semantic neural search via Exa AI across Irish housing portals, statutory books, and local councils."""
+    res = exa_conn.search(
+        query=query,
+        include_domains=include_domains,
+        num_results=num_results,
+        contents={"highlights": {"numSentences": 3}}
+    )
+    enqueued = []
+    if enqueue_to_mesh and res.get("success") and res.get("results"):
+        enqueued = mesh_director.ingest_exa_discovery(res["results"], origin_query=query)
+    return {**res, "mesh_tasks_enqueued": enqueued}
+
+
+@server.tool()
+def exa_find_similar_councils(
+    exemplar_url: str,
+    num_results: int = 5,
+    enqueue_to_mesh: bool = True
+) -> Dict[str, Any]:
+    """Propagate a verified housing policy URL laterally across Ireland's 31 Local Authorities using Exa AI /findSimilar."""
+    res = exa_conn.find_similar(
+        url=exemplar_url,
+        num_results=num_results,
+        include_domains=["*.gov.ie", "*.ie"]
+    )
+    enqueued = []
+    if enqueue_to_mesh and res.get("success") and res.get("results"):
+        enqueued = mesh_director.ingest_exa_discovery(res["results"], origin_query=f"similar:{exemplar_url}")
+    return {**res, "mesh_tasks_enqueued": enqueued}
+
+
+@server.tool()
+def dispatch_grok_mesh_directive(
+    query_or_url: str,
+    needs_full_table: bool = False,
+    reason: str = "GrokBot cognitive investigation"
+) -> Dict[str, Any]:
+    """Dispatch a priority-1 sensory directive from GrokBot into the MongoDB Synapse Mesh to command Exa AI or Firecrawl."""
+    return grok_svc.direct_sensory_investigation(
+        query_or_url=query_or_url,
+        needs_full_table=needs_full_table,
+        reason=reason
+    )
+
+
+@server.tool()
+def run_synchronized_mesh_cycle(max_tasks: int = 5, cascade_followups: bool = False) -> Dict[str, Any]:
+    """Execute a cycle of the Tri-Directional Synchronized Mesh (Exa AI <-> MongoDB <-> Firecrawl <-> Grok)."""
+    return mesh_director.run_cycle(max_tasks=max_tasks, cascade_followups=cascade_followups)
 
 if __name__ == "__main__":
     import argparse

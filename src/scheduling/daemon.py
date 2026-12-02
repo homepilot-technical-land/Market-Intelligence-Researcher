@@ -18,6 +18,11 @@ from datetime import datetime, timezone
 from src.storage.repository import IntelligenceRepository
 from src.pipeline.runner import MarketIntelligencePipeline
 from src.intelligence.daily_briefing import DailyBriefingGenerator
+from src.intelligence.opportunity_engine import ResearchOpportunityEngine
+from src.intelligence.claim_engine import ClaimEvidenceEngine
+from src.intelligence.grok_service import GrokService
+from src.connectors.exa_connector import ExaConnector
+from src.coordination.mesh_director import MeshDirector
 from src.observability.posthog_client import PostHogTelemetry
 
 logger = logging.getLogger("SchedulerDaemon")
@@ -34,11 +39,29 @@ class ProductionSchedulerDaemon:
         self.repo = repository or IntelligenceRepository()
         self.pipeline = pipeline or MarketIntelligencePipeline(repository=self.repo)
         self.telemetry = telemetry or PostHogTelemetry()
+        self.exa_connector = getattr(self.pipeline, "exa_connector", None) or ExaConnector(repository=self.repo)
+        self.mesh_director = getattr(self.pipeline, "mesh_director", None) or MeshDirector(
+            firecrawl_connector=self.pipeline.connector,
+            exa_connector=self.exa_connector,
+            repository=self.repo
+        )
         self.briefing_gen = DailyBriefingGenerator(repository=self.repo, telemetry=self.telemetry)
+        self.claim_engine = ClaimEvidenceEngine(repository=self.repo, mesh_director=self.mesh_director)
+        self.mesh_director.claim_engine = self.claim_engine
+        self.opportunity_engine = ResearchOpportunityEngine(
+            repository=self.repo,
+            connector=self.pipeline.connector,
+            exa_connector=self.exa_connector,
+            mesh_director=self.mesh_director
+        )
+        self.grok_service = GrokService(mesh_director=self.mesh_director)
         self.running = False
         self.last_briefing_time: Optional[datetime] = None
         self.last_cadence_run: Optional[datetime] = None
         self.last_gap_batch_run: Optional[datetime] = None
+        self.last_opportunity_run: Optional[datetime] = None
+        self.last_mesh_cycle_run: Optional[datetime] = None
+        self.last_horizon_radar_run: Optional[datetime] = None
 
     def execute_daily_briefing_job(
         self,
@@ -92,11 +115,16 @@ class ProductionSchedulerDaemon:
             logger.error(f"Error executing daily briefing job: {e}")
             return {"status": "failed", "error": str(e)}
 
-    def execute_cadence_monitor_job(self, max_sources: Optional[int] = None) -> Dict[str, Any]:
+    def execute_cadence_monitor_job(
+        self,
+        max_sources: Optional[int] = None,
+        max_docs_per_source: int = 5
+    ) -> Dict[str, Any]:
         """Job 2: Evaluates active sources and runs scheduled discovery on due sources.
         
-        Uses least-recently-crawled round-robin sorting to guarantee that all 35 seed sources
+        Uses least-recently-crawled round-robin sorting to guarantee that all seed sources
         receive progressive and balanced coverage over time without starvation.
+        Extracts and reconciles atomic claims into the knowledge graph.
         """
         logger.info("Executing scheduled source cadence monitor job...")
         sources = self.repo.list_sources(active_only=True)
@@ -132,14 +160,21 @@ class ProductionSchedulerDaemon:
                     source.last_crawled_at = datetime.now(timezone.utc)
                     self.repo.upsert_source(source)
 
-                    # Ingest top approved URLs into documents & intelligence_findings
+                    # Ingest top approved URLs into documents, intelligence findings, and atomic claims
                     approved = [u for u in urls if getattr(u, "tier1_status", None) == "approved"]
-                    for app_url in approved[:2]:
+                    for app_url in approved[:max_docs_per_source]:
                         try:
                             doc = self.pipeline.process_url(source.source_id, app_url.url)
                             if doc:
                                 self.pipeline.analyze_document_intelligence(doc)
                                 documents_ingested += 1
+                                # Extract and reconcile atomic claims
+                                extracted_claims = self.claim_engine.extract_claims_from_text(
+                                    text=doc.markdown,
+                                    source_url=app_url.url
+                                )
+                                for clm in extracted_claims:
+                                    self.claim_engine.process_and_reconcile_claim(clm)
                         except Exception as doc_err:
                             logger.warning(f"Failed document ingestion for {app_url.url}: {doc_err}")
                 except Exception as e:
@@ -186,12 +221,105 @@ class ProductionSchedulerDaemon:
         self.last_gap_batch_run = datetime.now(timezone.utc)
         return {"status": "success", "gaps_processed": len(gaps), "urls_ingested": resolved_count}
 
+    def execute_opportunity_discovery_job(self, max_dispatched: int = 3) -> Dict[str, Any]:
+        """Job 4: Autonomous Research Opportunity Discovery.
+        
+        Scans knowledge store for contested claims, temporal expirations, and all-Ireland
+        county blind spots, generating 3-class query sets and dispatching top opportunities.
+        """
+        logger.info("Executing autonomous Research Opportunity Discovery job...")
+        try:
+            opps = self.opportunity_engine.scan_for_opportunities()
+            dispatched = []
+            for opp in opps[:max_dispatched]:
+                res = self.opportunity_engine.dispatch_opportunity_queries(opp)
+                dispatched.append(res)
+
+            self.last_opportunity_run = datetime.now(timezone.utc)
+            return {
+                "status": "success",
+                "opportunities_discovered": len(opps),
+                "opportunities_dispatched": len(dispatched),
+                "details": dispatched,
+                "time": self.last_opportunity_run.isoformat()
+            }
+        except Exception as e:
+            logger.error(f"Error in opportunity discovery job: {e}")
+            return {"status": "failed", "error": str(e)}
+
+    def execute_synapse_mesh_cycle_job(self, max_tasks: int = 10) -> Dict[str, Any]:
+        """Job 5: Drains pending tasks on the MongoDB `synapse_queue` closed-loop mesh
+        (Firecrawl <-> MongoDB <-> Exa AI <-> Grok) and runs Atlas Free M0 policy retention pruning
+        (6-month raw markdown, 1-month Synapse completed tasks)."""
+        logger.info("Executing Synchronized Tri-Directional Mesh cycle job...")
+        try:
+            cycle_res = self.mesh_director.run_cycle(max_tasks=max_tasks, cascade_followups=True)
+            pruned_docs = self.repo.prune_expired_raw_markdown(retention_days=self.repo.RAW_MARKDOWN_RETENTION_DAYS)
+            purged_tasks = self.mesh_director.synapse.purge_expired_tasks(retention_days=self.repo.SYNAPSE_COMPLETED_RETENTION_DAYS)
+            self.last_mesh_cycle_run = datetime.now(timezone.utc)
+            return {
+                "status": "success",
+                **cycle_res,
+                "retention_housekeeping": {
+                    "raw_markdown_pruned_180d": pruned_docs,
+                    "synapse_tasks_purged_30d": purged_tasks
+                },
+                "time": self.last_mesh_cycle_run.isoformat()
+            }
+        except Exception as e:
+            logger.error(f"Error in Synapse mesh cycle job: {e}")
+            return {"status": "failed", "error": str(e)}
+
+    def execute_horizon_canary_radar_job(self, custom_query: Optional[str] = None) -> Dict[str, Any]:
+        """Job 6 (Sequence E): 12-Hour Horizon Radar & Legislative Canary Alert Sweep.
+        Dynamically builds its semantic radar query from the active campaign & target counties
+        over Irish statutory news, Oireachtas, and Central Bank updates.
+        """
+        logger.info("Executing 12-Hour Exa Horizon Canary Radar sweep...")
+        try:
+            if custom_query:
+                radar_query = custom_query
+            else:
+                active_campaign = self.repo.get_active_campaign_focus()
+                campaign_name = active_campaign.get("campaign_name", "Irish housing and mortgage policy")
+                counties = active_campaign.get("target_counties", [])
+                region_str = ", ".join(counties) if counties else "Ireland"
+                radar_query = f"Ireland {campaign_name} {region_str} Central Bank statutory mortgage scheme changes"
+
+            radar_res = self.exa_connector.search(
+                query=radar_query,
+                category="news",
+                include_domains=["centralbank.ie", "gov.ie", "oireachtas.ie", "irishtimes.com", "rte.ie"],
+                num_results=5,
+                contents={"highlights": {"numSentences": 3}}
+            )
+            results = radar_res.get("results", []) if radar_res.get("success") else []
+            enqueued = self.mesh_director.ingest_exa_discovery(results, origin_query="horizon_canary_radar") if results else []
+            fast_claims = self.claim_engine.extract_claims_from_exa_highlights(radar_res) if results else []
+            for clm in fast_claims:
+                self.claim_engine.process_and_reconcile_claim(clm)
+
+            self.last_horizon_radar_run = datetime.now(timezone.utc)
+            return {
+                "status": "success",
+                "canary_signals_detected": len(results),
+                "mesh_tasks_enqueued": len(enqueued),
+                "fast_path_claims_extracted": len(fast_claims),
+                "time": self.last_horizon_radar_run.isoformat()
+            }
+        except Exception as e:
+            logger.error(f"Error in horizon canary radar job: {e}")
+            return {"status": "failed", "error": str(e)}
+
     def run_all_cycle_once(self, max_sources: Optional[int] = 2) -> Dict[str, Any]:
-        """Executes one full cycle of all 3 jobs (used for testing and CLI on-demand runs)."""
+        """Executes one full cycle of all 6 jobs (used for testing and CLI on-demand runs)."""
         logger.info("Running single complete daemon operational cycle...")
         b_res = self.execute_daily_briefing_job()
         c_res = self.execute_cadence_monitor_job(max_sources=max_sources)
         g_res = self.execute_closed_loop_gap_job()
+        o_res = self.execute_opportunity_discovery_job()
+        h_res = self.execute_horizon_canary_radar_job()
+        m_res = self.execute_synapse_mesh_cycle_job(max_tasks=5)
 
         # Log agent run
         from src.models.agent_run import AgentRun
@@ -212,6 +340,9 @@ class ProductionSchedulerDaemon:
             "briefing_job": b_res,
             "cadence_job": c_res,
             "gap_batch_job": g_res,
+            "opportunity_job": o_res,
+            "horizon_radar_job": h_res,
+            "synapse_mesh_job": m_res,
             "daemon_healthy": True
         }
 
@@ -241,6 +372,13 @@ class ProductionSchedulerDaemon:
             # Run gap processor every 12 hours
             if self.last_gap_batch_run is None or (now - self.last_gap_batch_run).total_seconds() > 43200:
                 self.execute_closed_loop_gap_job()
+
+            # Run 12-hour Exa Horizon Canary Radar
+            if self.last_horizon_radar_run is None or (now - self.last_horizon_radar_run).total_seconds() > 43200:
+                self.execute_horizon_canary_radar_job()
+
+            # Drain Synchronized Tri-Directional Mesh queue every cycle
+            self.execute_synapse_mesh_cycle_job(max_tasks=10)
 
             await asyncio.sleep(min(60, interval_seconds))
 

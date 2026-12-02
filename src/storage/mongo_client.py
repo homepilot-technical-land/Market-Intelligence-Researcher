@@ -11,7 +11,8 @@ from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError
 logger = logging.getLogger(__name__)
 
 class MongoDBManager:
-    """Manages MongoDB connections, collection indexes, and schema enforcement for all 14 collections."""
+    """Manages MongoDB connections, collection indexes, and schema enforcement across all 21 collections
+    (including the Synchronized Tri-Directional Mesh collections optimized for Atlas Free M0)."""
     
     COLLECTIONS = [
         "sources",
@@ -27,7 +28,14 @@ class MongoDBManager:
         "campaign_opportunities",
         "content_assets",
         "agent_runs",
-        "audience_personas"
+        "audience_personas",
+        "canonical_entities",
+        "knowledge_relationships",
+        "atomic_claims",
+        "research_opportunities",
+        "synapse_queue",
+        "discovered_entities",
+        "exa_cache"
     ]
 
     def __init__(self, uri: Optional[str] = None, db_name: Optional[str] = None):
@@ -69,8 +77,13 @@ class MongoDBManager:
     def is_connected(self) -> bool:
         return self.db is not None
 
+    def get_database(self) -> Optional[Database]:
+        """Returns the active PyMongo Database instance (or None when operating in memory fallback)."""
+        return self.db
+
     def initialize_indexes(self):
-        """Creates indexes across all 14 core collections."""
+        """Creates compound indexes across all 21 core and Synchronized Mesh collections
+        aligned with MongoDB Atlas Free M0 RAM & storage constraints."""
         if not self.is_connected():
             return
 
@@ -82,15 +95,22 @@ class MongoDBManager:
         self.db.source_candidates.create_index([("candidate_id", ASCENDING)], unique=True)
         self.db.source_candidates.create_index([("review_status", ASCENDING)])
 
-        # 3. discovered_urls
+        # 3. discovered_urls (3-month / 90-day TTL on skipped operational discovery logs)
         self.db.discovered_urls.create_index([("url_hash", ASCENDING)], unique=True)
         self.db.discovered_urls.create_index([("source_id", ASCENDING), ("ingestion_status", ASCENDING)])
         self.db.discovered_urls.create_index([("semantic_score", DESCENDING)])
+        self.db.discovered_urls.create_index(
+            [("discovered_at", ASCENDING)],
+            expireAfterSeconds=7776000,
+            partialFilterExpression={"ingestion_status": "skipped"}
+        )
 
-        # 4. documents
+        # 4. documents (6-month / 180-day raw markdown body pruning index)
         self.db.documents.create_index([("doc_id", ASCENDING)], unique=True)
         self.db.documents.create_index([("url", ASCENDING), ("version", DESCENDING)])
+        self.db.documents.create_index([("url", ASCENDING), ("content_hash", ASCENDING)])
         self.db.documents.create_index([("content_hash", ASCENDING)])
+        self.db.documents.create_index([("markdown_expires_at", ASCENDING)])
 
         # 5. document_versions
         self.db.document_versions.create_index([("version_id", ASCENDING)], unique=True)
@@ -126,13 +146,59 @@ class MongoDBManager:
         self.db.content_assets.create_index([("campaign_id", ASCENDING)])
         self.db.content_assets.create_index([("review_status", ASCENDING)])
 
-        # 13. agent_runs
+        # 13. agent_runs (3-month / 90-day TTL aligned with policy, terms & conditions)
         self.db.agent_runs.create_index([("run_id", ASCENDING)], unique=True)
         self.db.agent_runs.create_index([("agent_type", ASCENDING), ("created_at", DESCENDING)])
+        self.db.agent_runs.create_index([("created_at", ASCENDING)], expireAfterSeconds=7776000)
 
         # 14. audience_personas
         self.db.audience_personas.create_index([("segment_id", ASCENDING)], unique=True)
         self.db.audience_personas.create_index([("active", ASCENDING)])
         self.db.audience_personas.create_index([("origin", ASCENDING)])
 
-        logger.info("Indexes initialized across all 14 MongoDB collections.")
+        # 15. canonical_entities
+        self.db.canonical_entities.create_index([("canonical_id", ASCENDING)], unique=True)
+        self.db.canonical_entities.create_index([("aliases", ASCENDING)])
+        self.db.canonical_entities.create_index([("entity_type", ASCENDING)])
+
+        # 16. knowledge_relationships
+        self.db.knowledge_relationships.create_index([("relationship_id", ASCENDING)], unique=True)
+        self.db.knowledge_relationships.create_index([("source_entity.entity_id", ASCENDING), ("relationship_type", ASCENDING)])
+        self.db.knowledge_relationships.create_index([("target_entity.entity_id", ASCENDING)])
+        self.db.knowledge_relationships.create_index([("relationship_type", ASCENDING)])
+
+        # 17. atomic_claims
+        self.db.atomic_claims.create_index([("claim_id", ASCENDING)], unique=True)
+        self.db.atomic_claims.create_index([
+            ("canonical_entity_id", ASCENDING),
+            ("predicate", ASCENDING),
+            ("temporal_validity.valid_time.effective_date", DESCENDING)
+        ])
+        self.db.atomic_claims.create_index([
+            ("qualifiers.county", ASCENDING),
+            ("verification_status", ASCENDING),
+            ("source_tier", ASCENDING)
+        ])
+        self.db.atomic_claims.create_index([("verification_status", ASCENDING)])
+        self.db.atomic_claims.create_index([("source_tier", ASCENDING)])
+
+        # 18. research_opportunities
+        self.db.research_opportunities.create_index([("opportunity_id", ASCENDING)], unique=True)
+        self.db.research_opportunities.create_index([("status", ASCENDING), ("priority_score", DESCENDING)])
+        self.db.research_opportunities.create_index([("opportunity_type", ASCENDING)])
+
+        # 19. synapse_queue (Synchronized Tri-Directional Mesh Event Bus — 1-month / 30-day TTL on finished tasks)
+        self.db.synapse_queue.create_index([("task_id", ASCENDING)], unique=True)
+        self.db.synapse_queue.create_index([("status", ASCENDING), ("priority", ASCENDING), ("created_at", ASCENDING)])
+        self.db.synapse_queue.create_index([("target_engine", ASCENDING), ("status", ASCENDING)])
+        self.db.synapse_queue.create_index([("completed_at_dt", ASCENDING)], expireAfterSeconds=2592000)
+
+        # 20. discovered_entities (Firecrawl <-> Exa Cross-Reference Graph)
+        self.db.discovered_entities.create_index([("type", ASCENDING), ("entity", ASCENDING)])
+        self.db.discovered_entities.create_index([("source_url", ASCENDING)])
+
+        # 21. exa_cache (Exa AI Semantic Query Cache with 7-day Atlas M0 TTL)
+        self.db.exa_cache.create_index([("query_hash", ASCENDING)], unique=True)
+        self.db.exa_cache.create_index([("cached_at", ASCENDING)], expireAfterSeconds=604800)
+
+        logger.info("Indexes initialized across all 21 MongoDB collections (Atlas M0 optimized).")

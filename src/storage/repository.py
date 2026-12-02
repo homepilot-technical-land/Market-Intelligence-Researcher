@@ -1,7 +1,9 @@
+import re
 import logging
 from typing import Dict, Any, List, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from src.storage.mongo_client import MongoDBManager
+from src.storage.atlas_optimizer import AtlasM0Optimizer, InProcessReadCache
 from src.models import (
     IntelligenceSource,
     SourceCandidate,
@@ -15,13 +17,23 @@ from src.models import (
     CampaignOpportunity,
     GeneratedAsset,
     AgentRun,
-    AudiencePersona
+    AudiencePersona,
+    CanonicalEntity,
+    KnowledgeRelationship,
+    AtomicClaim,
+    ResearchOpportunity
 )
 
 logger = logging.getLogger(__name__)
 
 class IntelligenceRepository:
-    """Unified repository supporting all 14 production collections across MongoDB and memory fallback."""
+    """Unified repository supporting all 21 collections across MongoDB Atlas Free M0 and memory fallback."""
+
+    RAW_MARKDOWN_RETENTION_DAYS = 180      # 6 months
+    SYNAPSE_COMPLETED_RETENTION_DAYS = 30  # 1 month
+    OPERATIONAL_LOGS_RETENTION_DAYS = 90   # 3 months (aligned with policy, terms & conditions)
+    EXA_CACHE_RETENTION_DAYS = 7
+    ATLAS_M0_WARNING_WATERMARK_MB = 410    # 80% of 512 MB Free M0 cap
 
     def __init__(self, db_manager: Optional[MongoDBManager] = None):
         self.db_manager = db_manager or MongoDBManager()
@@ -31,6 +43,11 @@ class IntelligenceRepository:
 
         self._store: Dict[str, Dict[str, Any]] = {
             c: {} for c in MongoDBManager.COLLECTIONS
+        }
+        self.read_cache = InProcessReadCache(default_ttl_seconds=300)
+        self._atlas_compression_stats: Dict[str, int] = {
+            "documents_compressed": 0,
+            "bytes_saved": 0
         }
 
     # --- 1. sources ---
@@ -87,30 +104,126 @@ class IntelligenceRepository:
         self._store["discovered_urls"][url_item.url_hash] = data
         return True
 
-    # --- 4 & 5. documents & document_versions ---
+    # --- 4 & 5. documents & document_versions (Atlas M0 Compression + Policy Retention) ---
     def save_document(self, doc: ExtractedDocument) -> bool:
         data = doc.model_dump()
+        now_utc = datetime.now(timezone.utc)
+        # Atlas Free M0 optimization: compress markdown bodies >10KB before persisting
+        compressed_payload = AtlasM0Optimizer.prepare_content_for_storage(doc.markdown)
+        storage_data = dict(data)
+        if compressed_payload["is_compressed"]:
+            storage_data["markdown"] = compressed_payload["content"]
+            storage_data["markdown_compressed"] = True
+            self._atlas_compression_stats["documents_compressed"] += 1
+            self._atlas_compression_stats["bytes_saved"] += max(
+                0, compressed_payload["original_bytes"] - compressed_payload["stored_bytes"]
+            )
+        else:
+            storage_data["markdown_compressed"] = False
+
+        # Rule 2: Track 6-month (180-day) raw markdown body retention window while keeping url+hash permanent
+        storage_data["markdown_pruned"] = False
+        storage_data["markdown_expires_at"] = now_utc + timedelta(days=self.RAW_MARKDOWN_RETENTION_DAYS)
+
+        # Rule 1: Eliminate double-storing full markdown in document_versions (metadata & hash lineage only)
+        version_record = {
+            "version_id": f"{doc.doc_id}_v{doc.version}",
+            "doc_id": doc.doc_id,
+            "url": doc.url,
+            "version": doc.version,
+            "content_hash": doc.content_hash,
+            "markdown_bytes": compressed_payload["original_bytes"],
+            "stored_bytes": compressed_payload["stored_bytes"],
+            "markdown_compressed": storage_data["markdown_compressed"],
+            "recorded_at": now_utc
+        }
+
         if self._connected and self.db_manager.db is not None:
-            self.db_manager.db.documents.update_one({"doc_id": doc.doc_id}, {"$set": data}, upsert=True)
-            version_record = {
-                "version_id": f"{doc.doc_id}_v{doc.version}",
-                "doc_id": doc.doc_id,
-                "version": doc.version,
-                "content_hash": doc.content_hash,
-                "markdown": doc.markdown,
-                "recorded_at": datetime.utcnow()
-            }
-            self.db_manager.db.document_versions.update_one({"version_id": version_record["version_id"]}, {"$set": version_record}, upsert=True)
-        self._store["documents"][doc.doc_id] = data
+            self.db_manager.db.documents.update_one({"doc_id": doc.doc_id}, {"$set": storage_data}, upsert=True)
+            self.db_manager.db.document_versions.update_one(
+                {"version_id": version_record["version_id"]},
+                {"$set": version_record},
+                upsert=True
+            )
+        self._store["documents"][doc.doc_id] = storage_data
+        self._store["document_versions"][version_record["version_id"]] = version_record
         return True
+
+    def prune_expired_raw_markdown(
+        self,
+        retention_days: Optional[int] = None,
+        reference_time: Optional[datetime] = None
+    ) -> int:
+        """Rule 2 (6-Month Raw Markdown Retention):
+        Strips raw markdown bodies older than `retention_days` (default 180 days / 6 months)
+        while permanently preserving doc_id, url, title, and SHA-256 content_hash for CAS deduplication.
+        """
+        now_utc = reference_time or datetime.now(timezone.utc)
+        days = retention_days if retention_days is not None else self.RAW_MARKDOWN_RETENTION_DAYS
+        cutoff = now_utc - timedelta(days=days)
+        pruned_count = 0
+
+        if self._connected and self.db_manager.db is not None:
+            res = self.db_manager.db.documents.update_many(
+                {
+                    "markdown_pruned": {"$ne": True},
+                    "$or": [
+                        {"markdown_expires_at": {"$lte": now_utc}},
+                        {"retrieved_at": {"$lte": cutoff}}
+                    ]
+                },
+                {"$set": {"markdown": "", "markdown_compressed": False, "markdown_pruned": True, "pruned_at": now_utc}}
+            )
+            pruned_count += res.modified_count
+
+        for doc_id, doc_dict in self._store.get("documents", {}).items():
+            if doc_dict.get("markdown_pruned"):
+                continue
+            exp_at = doc_dict.get("markdown_expires_at")
+            ret_at = doc_dict.get("retrieved_at")
+            is_expired = False
+            if isinstance(exp_at, datetime):
+                exp_aware = exp_at if exp_at.tzinfo else exp_at.replace(tzinfo=timezone.utc)
+                if exp_aware <= now_utc:
+                    is_expired = True
+            if not is_expired and isinstance(ret_at, datetime):
+                ret_aware = ret_at if ret_at.tzinfo else ret_at.replace(tzinfo=timezone.utc)
+                if ret_aware <= cutoff:
+                    is_expired = True
+            if is_expired:
+                doc_dict["markdown"] = ""
+                doc_dict["markdown_compressed"] = False
+                doc_dict["markdown_pruned"] = True
+                doc_dict["pruned_at"] = now_utc
+                if not self._connected:
+                    pruned_count += 1
+
+        return pruned_count
+
+    def _hydrate_document(self, doc_dict: Dict[str, Any]) -> ExtractedDocument:
+        hydrated = dict(doc_dict)
+        hydrated.pop("_id", None)
+        is_compressed = hydrated.pop("markdown_compressed", False)
+        hydrated.pop("markdown_pruned", None)
+        hydrated.pop("markdown_expires_at", None)
+        hydrated.pop("pruned_at", None)
+        if is_compressed:
+            hydrated["markdown"] = AtlasM0Optimizer.restore_content_from_storage({
+                "content": hydrated.get("markdown", ""),
+                "is_compressed": True
+            })
+        return ExtractedDocument(**hydrated)
 
     def get_latest_document_by_url(self, url: str) -> Optional[ExtractedDocument]:
         if self._connected and self.db_manager.db is not None:
             doc = self.db_manager.db.documents.find_one({"url": url, "is_active": True}, sort=[("version", -1)])
             if doc:
-                doc.pop("_id", None)
-                return ExtractedDocument(**doc)
-        matches = [ExtractedDocument(**v) for v in self._store["documents"].values() if v.get("url") == url and v.get("is_active", True)]
+                return self._hydrate_document(doc)
+        matches = [
+            self._hydrate_document(v)
+            for v in self._store["documents"].values()
+            if v.get("url") == url and v.get("is_active", True)
+        ]
         if matches:
             matches.sort(key=lambda x: x.version, reverse=True)
             return matches[0]
@@ -426,3 +539,312 @@ class IntelligenceRepository:
             spikes = [s for a in spikes if (s := a).get("status") == "active"]
         spikes.sort(key=lambda x: x.get("created_at", ""), reverse=True)
         return spikes[:limit]
+
+    # --- 17. Canonical Entities ---
+    def save_canonical_entity(self, entity: CanonicalEntity) -> bool:
+        data = entity.model_dump()
+        if self._connected and self.db_manager.db is not None:
+            self.db_manager.db.canonical_entities.update_one(
+                {"canonical_id": entity.canonical_id},
+                {"$set": data},
+                upsert=True
+            )
+        self._store.setdefault("canonical_entities", {})[entity.canonical_id] = data
+        return True
+
+    def get_canonical_entity(self, canonical_id: str) -> Optional[CanonicalEntity]:
+        if self._connected and self.db_manager.db is not None:
+            doc = self.db_manager.db.canonical_entities.find_one({"canonical_id": canonical_id})
+            if doc:
+                doc.pop("_id", None)
+                return CanonicalEntity(**doc)
+        data = self._store.get("canonical_entities", {}).get(canonical_id)
+        return CanonicalEntity(**data) if data else None
+
+    def list_canonical_entities(self, entity_type: Optional[str] = None) -> List[CanonicalEntity]:
+        if self._connected and self.db_manager.db is not None:
+            query = {"entity_type": entity_type} if entity_type else {}
+            cursor = self.db_manager.db.canonical_entities.find(query)
+            results = []
+            for doc in cursor:
+                doc.pop("_id", None)
+                results.append(CanonicalEntity(**doc))
+            return results
+        entities = list(self._store.get("canonical_entities", {}).values())
+        if entity_type:
+            entities = [e for e in entities if e.get("entity_type") == entity_type]
+        return [CanonicalEntity(**e) for e in entities]
+
+    def resolve_entity_by_alias(self, alias_or_term: str) -> Optional[CanonicalEntity]:
+        """Looks up a canonical entity by exact name or registered alias."""
+        clean = alias_or_term.strip().lower()
+        if self._connected and self.db_manager.db is not None:
+            doc = self.db_manager.db.canonical_entities.find_one({
+                "$or": [
+                    {"canonical_id": alias_or_term},
+                    {"name": {"$regex": f"^{re.escape(alias_or_term)}$", "$options": "i"}},
+                    {"aliases": {"$regex": f"^{re.escape(alias_or_term)}$", "$options": "i"}}
+                ]
+            })
+            if doc:
+                doc.pop("_id", None)
+                return CanonicalEntity(**doc)
+        for e in self.list_canonical_entities():
+            if e.matches_term(alias_or_term):
+                return e
+        return None
+
+    # --- 18. Knowledge Relationships ---
+    def save_relationship(self, rel: KnowledgeRelationship) -> bool:
+        data = rel.model_dump()
+        if self._connected and self.db_manager.db is not None:
+            self.db_manager.db.knowledge_relationships.update_one(
+                {"relationship_id": rel.relationship_id},
+                {"$set": data},
+                upsert=True
+            )
+        self._store.setdefault("knowledge_relationships", {})[rel.relationship_id] = data
+        return True
+
+    def get_relationship(self, relationship_id: str) -> Optional[KnowledgeRelationship]:
+        if self._connected and self.db_manager.db is not None:
+            doc = self.db_manager.db.knowledge_relationships.find_one({"relationship_id": relationship_id})
+            if doc:
+                doc.pop("_id", None)
+                return KnowledgeRelationship(**doc)
+        data = self._store.get("knowledge_relationships", {}).get(relationship_id)
+        return KnowledgeRelationship(**data) if data else None
+
+    def find_relationships_by_entity(self, entity_id: str, direction: str = "both") -> List[KnowledgeRelationship]:
+        """Finds edges where entity_id is source, target, or either."""
+        if self._connected and self.db_manager.db is not None:
+            if direction == "source":
+                query = {"source_entity.entity_id": entity_id}
+            elif direction == "target":
+                query = {"target_entity.entity_id": entity_id}
+            else:
+                query = {"$or": [{"source_entity.entity_id": entity_id}, {"target_entity.entity_id": entity_id}]}
+            cursor = self.db_manager.db.knowledge_relationships.find(query)
+            results = []
+            for doc in cursor:
+                doc.pop("_id", None)
+                results.append(KnowledgeRelationship(**doc))
+            return results
+        
+        edges = list(self._store.get("knowledge_relationships", {}).values())
+        results = []
+        for e in edges:
+            src = e.get("source_entity", {}).get("entity_id")
+            tgt = e.get("target_entity", {}).get("entity_id")
+            if direction == "source" and src == entity_id:
+                results.append(KnowledgeRelationship(**e))
+            elif direction == "target" and tgt == entity_id:
+                results.append(KnowledgeRelationship(**e))
+            elif direction == "both" and (src == entity_id or tgt == entity_id):
+                results.append(KnowledgeRelationship(**e))
+        return results
+
+    def list_relationships(self, relationship_type: Optional[str] = None) -> List[KnowledgeRelationship]:
+        if self._connected and self.db_manager.db is not None:
+            query = {"relationship_type": relationship_type} if relationship_type else {}
+            cursor = self.db_manager.db.knowledge_relationships.find(query)
+            results = []
+            for doc in cursor:
+                doc.pop("_id", None)
+                results.append(KnowledgeRelationship(**doc))
+            return results
+        edges = list(self._store.get("knowledge_relationships", {}).values())
+        if relationship_type:
+            edges = [e for e in edges if e.get("relationship_type") == relationship_type]
+        return [KnowledgeRelationship(**e) for e in edges]
+
+    # --- 19. Atomic Claims ---
+    def save_claim(self, claim: AtomicClaim) -> bool:
+        data = claim.model_dump()
+        if self._connected and self.db_manager.db is not None:
+            self.db_manager.db.atomic_claims.update_one(
+                {"claim_id": claim.claim_id},
+                {"$set": data},
+                upsert=True
+            )
+        self._store.setdefault("atomic_claims", {})[claim.claim_id] = data
+        return True
+
+    def get_claim(self, claim_id: str) -> Optional[AtomicClaim]:
+        if self._connected and self.db_manager.db is not None:
+            doc = self.db_manager.db.atomic_claims.find_one({"claim_id": claim_id})
+            if doc:
+                doc.pop("_id", None)
+                return AtomicClaim(**doc)
+        data = self._store.get("atomic_claims", {}).get(claim_id)
+        return AtomicClaim(**data) if data else None
+
+    def find_claims_by_entity_and_predicate(
+        self,
+        entity_id: str,
+        predicate: Optional[str] = None
+    ) -> List[AtomicClaim]:
+        if self._connected and self.db_manager.db is not None:
+            query = {"canonical_entity_id": entity_id}
+            if predicate:
+                query["predicate"] = predicate
+            cursor = self.db_manager.db.atomic_claims.find(query)
+            results = []
+            for doc in cursor:
+                doc.pop("_id", None)
+                results.append(AtomicClaim(**doc))
+            return results
+        claims = list(self._store.get("atomic_claims", {}).values())
+        filtered = [c for c in claims if c.get("canonical_entity_id") == entity_id]
+        if predicate:
+            filtered = [c for c in filtered if c.get("predicate") == predicate]
+        return [AtomicClaim(**c) for c in filtered]
+
+    def list_claims(
+        self,
+        status: Optional[str] = None,
+        source_tier: Optional[int] = None,
+        limit: int = 50
+    ) -> List[AtomicClaim]:
+        if self._connected and self.db_manager.db is not None:
+            query = {}
+            if status:
+                query["verification_status"] = status
+            if source_tier:
+                query["source_tier"] = source_tier
+            cursor = self.db_manager.db.atomic_claims.find(query).limit(limit)
+            results = []
+            for doc in cursor:
+                doc.pop("_id", None)
+                results.append(AtomicClaim(**doc))
+            return results
+        claims = list(self._store.get("atomic_claims", {}).values())
+        if status:
+            claims = [c for c in claims if c.get("verification_status") == status]
+        if source_tier:
+            claims = [c for c in claims if c.get("source_tier") == source_tier]
+        return [AtomicClaim(**c) for c in claims[:limit]]
+
+    # --- 20. Research Opportunities ---
+    def save_opportunity(self, opp: ResearchOpportunity) -> bool:
+        data = opp.model_dump()
+        if self._connected and self.db_manager.db is not None:
+            self.db_manager.db.research_opportunities.update_one(
+                {"opportunity_id": opp.opportunity_id},
+                {"$set": data},
+                upsert=True
+            )
+        self._store.setdefault("research_opportunities", {})[opp.opportunity_id] = data
+        return True
+
+    def get_opportunity(self, opportunity_id: str) -> Optional[ResearchOpportunity]:
+        if self._connected and self.db_manager.db is not None:
+            doc = self.db_manager.db.research_opportunities.find_one({"opportunity_id": opportunity_id})
+            if doc:
+                doc.pop("_id", None)
+                return ResearchOpportunity(**doc)
+        data = self._store.get("research_opportunities", {}).get(opportunity_id)
+        return ResearchOpportunity(**data) if data else None
+
+    def list_opportunities(
+        self,
+        status: Optional[str] = "pending",
+        limit: int = 50
+    ) -> List[ResearchOpportunity]:
+        if self._connected and self.db_manager.db is not None:
+            query = {"status": status} if status else {}
+            cursor = self.db_manager.db.research_opportunities.find(query).sort("priority_score", -1).limit(limit)
+            results = []
+            for doc in cursor:
+                doc.pop("_id", None)
+                results.append(ResearchOpportunity(**doc))
+            return results
+        opps = list(self._store.get("research_opportunities", {}).values())
+        if status:
+            opps = [o for o in opps if o.get("status") == status]
+        opps.sort(key=lambda x: x.get("priority_score", 0), reverse=True)
+        return [ResearchOpportunity(**o) for o in opps[:limit]]
+
+    # --- 21. Discovered Entities (Firecrawl <-> Exa Cross-Reference Graph) ---
+    def save_discovered_entity(self, entity_record: Dict[str, Any]) -> bool:
+        e_type = entity_record.get("type", "unknown")
+        val = entity_record.get("entity", "")
+        key = f"{e_type}::{val.lower()}"
+        doc = {
+            **entity_record,
+            "entity_key": key,
+            "discovered_at": entity_record.get("discovered_at") or datetime.now(timezone.utc).isoformat()
+        }
+        if self._connected and self.db_manager.db is not None:
+            self.db_manager.db.discovered_entities.update_one(
+                {"type": e_type, "entity": val},
+                {"$set": doc},
+                upsert=True
+            )
+        self._store.setdefault("discovered_entities", {})[key] = doc
+        return True
+
+    def list_discovered_entities(
+        self,
+        entity_type: Optional[str] = None,
+        limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        if self._connected and self.db_manager.db is not None:
+            query = {"type": entity_type} if entity_type else {}
+            cursor = self.db_manager.db.discovered_entities.find(query).limit(limit)
+            results = []
+            for doc in cursor:
+                doc.pop("_id", None)
+                results.append(doc)
+            return results
+        items = list(self._store.get("discovered_entities", {}).values())
+        if entity_type:
+            items = [i for i in items if i.get("type") == entity_type]
+        return items[:limit]
+
+    # --- 22. Exa AI Query Cache (MongoDB exa_cache + Memory Fallback) ---
+    def get_exa_cache(self, query_hash: str) -> Optional[Dict[str, Any]]:
+        if self._connected and self.db_manager.db is not None:
+            doc = self.db_manager.db.exa_cache.find_one({"query_hash": query_hash})
+            if doc:
+                doc.pop("_id", None)
+                return doc.get("response")
+        entry = self._store.get("exa_cache", {}).get(query_hash)
+        return entry.get("response") if entry else None
+
+    def set_exa_cache(self, query_hash: str, response: Dict[str, Any], endpoint: str = "search") -> bool:
+        record = {
+            "query_hash": query_hash,
+            "endpoint": endpoint,
+            "response": response,
+            "cached_at": datetime.now(timezone.utc)
+        }
+        if self._connected and self.db_manager.db is not None:
+            self.db_manager.db.exa_cache.update_one(
+                {"query_hash": query_hash},
+                {"$set": record},
+                upsert=True
+            )
+        self._store.setdefault("exa_cache", {})[query_hash] = record
+        return True
+
+    def get_storage_efficiency_stats(self) -> Dict[str, Any]:
+        """Returns Atlas M0 Free Tier storage compression, cache efficiency & policy retention stats."""
+        return {
+            "mongodb_tier": "Atlas_M0_Free",
+            "storage_limit_mb": 512,
+            "warning_watermark_mb": self.ATLAS_M0_WARNING_WATERMARK_MB,
+            "connected_to_mongo": self._connected,
+            "documents_compressed": self._atlas_compression_stats["documents_compressed"],
+            "bytes_saved_by_zlib": self._atlas_compression_stats["bytes_saved"],
+            "discovered_entities_count": len(self._store.get("discovered_entities", {})),
+            "exa_cache_entries": len(self._store.get("exa_cache", {})),
+            "retention_policy": {
+                "document_versions_store_markdown": False,
+                "raw_markdown_retention_days": self.RAW_MARKDOWN_RETENTION_DAYS,
+                "synapse_completed_retention_days": self.SYNAPSE_COMPLETED_RETENTION_DAYS,
+                "operational_logs_retention_days": self.OPERATIONAL_LOGS_RETENTION_DAYS,
+                "exa_cache_retention_days": self.EXA_CACHE_RETENTION_DAYS
+            }
+        }
+

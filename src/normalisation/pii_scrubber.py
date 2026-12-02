@@ -36,13 +36,22 @@ class PIIScrubber:
         re.IGNORECASE
     )
 
+    # Regex for Irish PPS Numbers (7 digits + 1-2 letters)
+    PPSN_REGEX = re.compile(r"\b\d{7}[A-Za-z]{1,2}\b")
+
     @classmethod
     def scrub_text(cls, text: str) -> Tuple[str, Dict[str, int]]:
         """Sanitizes text by replacing PII occurrences with standardized redaction tokens."""
         if not text:
-            return "", {"phones": 0, "emails": 0, "ibans": 0}
+            return "", {"phones": 0, "emails": 0, "ibans": 0, "ppsns": 0}
 
-        counts = {"phones": 0, "emails": 0, "ibans": 0}
+        counts = {"phones": 0, "emails": 0, "ibans": 0, "ppsns": 0}
+
+        # Redact Irish PPSNs
+        def replace_ppsn(match):
+            counts["ppsns"] += 1
+            return "[REDACTED_PPSN]"
+        text = cls.PPSN_REGEX.sub(replace_ppsn, text)
 
         # Redact IBANs
         def replace_iban(match):

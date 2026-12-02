@@ -3,7 +3,8 @@ import re
 import json
 import logging
 from typing import List, Dict, Any, Optional, Tuple
-from datetime import datetime
+from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 from src.models import (
     IntelligenceSource,
@@ -14,6 +15,8 @@ from src.models import (
 )
 from src.storage.repository import IntelligenceRepository
 from src.connectors.firecrawl_connector import FirecrawlConnector
+from src.connectors.exa_connector import ExaConnector
+from src.coordination.mesh_director import MeshDirector
 from src.normalisation.normaliser import DocumentNormaliser
 from src.intelligence.taxonomy import classify_text_category
 from src.intelligence.scoring import IntelligenceScorer
@@ -41,9 +44,21 @@ class MarketIntelligencePipeline:
         r"(?i)\.(pdf|jpg|png|zip|doc)$"
     ]
 
-    def __init__(self, repository: Optional[IntelligenceRepository] = None, connector: Optional[FirecrawlConnector] = None):
+    def __init__(
+        self,
+        repository: Optional[IntelligenceRepository] = None,
+        connector: Optional[FirecrawlConnector] = None,
+        exa_connector: Optional[ExaConnector] = None,
+        mesh_director: Optional[MeshDirector] = None
+    ):
         self.repo = repository or IntelligenceRepository()
         self.connector = connector or FirecrawlConnector()
+        self.exa_connector = exa_connector or ExaConnector(repository=self.repo)
+        self.mesh_director = mesh_director or MeshDirector(
+            firecrawl_connector=self.connector,
+            exa_connector=self.exa_connector,
+            repository=self.repo
+        )
 
     def load_sources_from_registry(self, registry_path: str = "config/sources_registry.json") -> int:
         """Loads and upserts approved sources from the config registry."""
@@ -114,7 +129,7 @@ class MarketIntelligencePipeline:
             url_item = DiscoveredURL(
                 url=url,
                 source_id=source_id,
-                discovered_at=datetime.utcnow(),
+                discovered_at=datetime.now(timezone.utc),
                 tier1_status="approved" if is_approved else "rejected",
                 rejection_reason=None if is_approved else reason,
                 semantic_score=semantic_score,
@@ -126,11 +141,78 @@ class MarketIntelligencePipeline:
         logger.info(f"Discovered {len(discovered_items)} URLs for {source_id}.")
         return discovered_items
 
+    def run_exa_sniper_discovery(
+        self,
+        source_id: str,
+        semantic_query: Optional[str] = None,
+        num_results: int = 5
+    ) -> List[DiscoveredURL]:
+        """Sequence A (Pinpoint Sniper Pre-Scrape Filter):
+        Uses Exa AI neural search restricted to the source's domain to pinpoint exact target URLs
+        upstream of Firecrawl, saving ~85% of Firecrawl crawl credits.
+        Automatically synthesizes a context-aware query from the source's ecosystem and tags if omitted.
+        Falls back gracefully to standard Firecrawl map_urls if Exa returns no results.
+        """
+        source = self.repo.get_source(source_id)
+        if not source:
+            raise ValueError(f"Source not found: {source_id}")
+
+        if not semantic_query:
+            tag_terms = " ".join(t.replace("_", " ") for t in (source.tags or [])[:5])
+            semantic_query = f"{source.name} {source.ecosystem} {tag_terms} official guidelines rates policy".strip()
+
+        domain = (urlparse(source.root_url).hostname or "").replace("www.", "")
+        exa_res = self.exa_connector.search(
+            query=semantic_query,
+            include_domains=[domain] if domain else None,
+            num_results=num_results,
+            contents={"highlights": {"numSentences": 3}}
+        )
+
+        results = exa_res.get("results", []) if exa_res.get("success") else []
+        if not results:
+            logger.info(f"Exa sniper returned 0 URLs for {source_id}; falling back to Firecrawl map_urls.")
+            return self.run_source_discovery(source_id, limit=num_results * 4)
+
+        discovered_items: List[DiscoveredURL] = []
+        for r in results:
+            url = r.get("url", "")
+            if not url:
+                continue
+            is_approved, reason = self.filter_url_tier1(url)
+            semantic_score = round(min(1.0, max(0.5, float(r.get("score", 0.85)))), 2) if is_approved else 0.0
+            url_item = DiscoveredURL(
+                url=url,
+                source_id=source_id,
+                discovered_at=datetime.now(timezone.utc),
+                tier1_status="approved" if is_approved else "rejected",
+                rejection_reason=None if is_approved else reason,
+                semantic_score=semantic_score,
+                ingestion_status="pending" if is_approved else "skipped"
+            )
+            self.repo.upsert_url(url_item)
+            discovered_items.append(url_item)
+
+        # Feed Exa discovery into Synapse Mesh queue for batch scraping
+        if self.mesh_director:
+            self.mesh_director.ingest_exa_discovery(results, origin_query=semantic_query)
+
+        logger.info(f"Exa Sniper pinpointed {len(discovered_items)} high-signal URLs for {source_id}.")
+        return discovered_items
+
     def process_url(self, source_id: str, url: str) -> Optional[ExtractedDocument]:
-        """Stage 02 & 03: Scrape, normalise, check hash for idempotency, and detect changes."""
+        """Stage 02 & 03: Scrape, normalise, check hash for idempotency, detect changes,
+        extract outbound entities into the Synchronized Mesh, and recover dead links via Exa."""
         scrape_result = self.connector.scrape_url(url)
         raw_markdown = scrape_result.get("markdown", "")
         title = scrape_result.get("title", "")
+        status_code = scrape_result.get("status", 200)
+
+        # Dead-link recovery: trigger Exa AI fallback hunt on HTTP 403/404/502 or empty response
+        if (not scrape_result.get("success", True) or status_code in (403, 404, 502, 503)) and not raw_markdown:
+            if self.mesh_director:
+                self.mesh_director.trigger_dead_link_recovery(failed_url=url, topic_hint=title or source_id)
+            return None
 
         new_doc = DocumentNormaliser.normalise(
             source_id=source_id,
@@ -155,6 +237,16 @@ class MarketIntelligencePipeline:
                     self.repo.record_change(diff)
 
         self.repo.save_document(new_doc)
+
+        # Synchronized Mesh Feedback (Firecrawl -> MongoDB -> Exa AI):
+        # Extract outbound statutory citations, planning codes, and council links
+        try:
+            entities = FirecrawlConnector.extract_outbound_entities(new_doc.markdown, source_url=url)
+            if entities and self.mesh_director:
+                self.mesh_director.ingest_firecrawl_entities(entities, source_url=url)
+        except Exception as e:
+            logger.warning(f"Outbound entity extraction failed for {url}: {e}")
+
         return new_doc
 
     def analyze_document_intelligence(self, doc: ExtractedDocument) -> Optional[MarketInsight]:

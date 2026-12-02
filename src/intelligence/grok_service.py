@@ -44,7 +44,8 @@ class GrokService:
         self,
         api_key: Optional[str] = None,
         model: Optional[str] = None,
-        budget_tracker: Optional[Any] = None
+        budget_tracker: Optional[Any] = None,
+        mesh_director: Optional[Any] = None
     ):
         if api_key is None:
             self.api_key = os.getenv("XAI_API_KEY", "")
@@ -53,8 +54,108 @@ class GrokService:
 
         self.model = model or os.getenv("GROK_MODEL", "grok-4.20-0309-non-reasoning")
         self.budget_tracker = budget_tracker
+        self.mesh_director = mesh_director
         self.base_url = "https://api.x.ai/v1"
         self.client = httpx.Client(timeout=45.0)
+
+    # =========================================================================
+    # Three-Tier Cognitive Model Orchestration Harness (Doc 1 Section 3.D)
+    # =========================================================================
+    HOUSING_SIGNAL_TERMS = (
+        "mortgage", "housing", "help to buy", "htb", "first home scheme", "fhs",
+        "croi conaithe", "croí cónaithe", "vacant", "derelict", "lti", "ltv",
+        "affordable", "lahl", "local authority", "part v", "interest rate", "aprc",
+        "stamp duty", "planning", "pleanala", "central bank", "€", "eur"
+    )
+
+    def select_cognitive_tier(
+        self,
+        text: str,
+        has_contradiction: bool = False,
+        is_opportunity_spawn: bool = False
+    ) -> Dict[str, Any]:
+        """Routes content across the Three-Tier Cognitive Harness to maximize the €50/mo xAI budget:
+        - Tier 0 (0 tokens): Deterministic Python regex/keyword gate discards noise.
+        - Tier 1 (High-velocity): grok-2-mini / grok-4.20-0309-non-reasoning for bulk claim extraction.
+        - Tier 2 (Deep synthesis): grok-2 Flagship for contradictions & statutory amendments.
+        - Tier 3 (Opportunity spawner): grok-2 Flagship for multi-perspective research generation.
+        """
+        lower_text = (text or "").lower()
+        has_signal = any(term in lower_text for term in self.HOUSING_SIGNAL_TERMS)
+
+        if not has_signal and not has_contradiction and not is_opportunity_spawn:
+            return {
+                "tier": 0,
+                "model": "deterministic_lexer",
+                "estimated_cost_usd": 0.0,
+                "action": "discard_noise",
+                "reason": "No Irish housing, mortgage, or statutory keywords present (0 tokens spent)."
+            }
+
+        if has_contradiction:
+            return {
+                "tier": 2,
+                "model": "grok-2",
+                "estimated_cost_usd": 0.012,
+                "action": "deep_contradiction_synthesis",
+                "reason": "Contradiction or statutory conflict requires Flagship reasoning."
+            }
+
+        if is_opportunity_spawn:
+            return {
+                "tier": 3,
+                "model": "grok-2",
+                "estimated_cost_usd": 0.008,
+                "action": "opportunity_query_generation",
+                "reason": "Multi-perspective research opportunity synthesis."
+            }
+
+        return {
+            "tier": 1,
+            "model": self.model or "grok-2-mini",
+            "estimated_cost_usd": 0.002,
+            "action": "high_velocity_claim_extraction",
+            "reason": "Standard housing document routed to high-velocity Tier 1 model."
+        }
+
+    # =========================================================================
+    # Active Cognitive Commander: Dispatch Directives into Synchronized Mesh
+    # =========================================================================
+    def direct_sensory_investigation(
+        self,
+        query_or_url: str,
+        needs_full_table: bool = False,
+        reason: str = "Grok cognitive gap resolution",
+        include_domains: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """Allows xAI Grok to actively command Exa AI (for statutory highlights)
+        or Firecrawl (for full markdown/table scraping) via the MongoDB Synapse Mesh.
+        """
+        if not self.mesh_director or not hasattr(self.mesh_director, "dispatch_grok_directive"):
+            return {
+                "dispatched": False,
+                "error": "MeshDirector not wired into GrokService",
+                "target": query_or_url
+            }
+
+        directive_type = "REQUEST_FIRECRAWL_DEEP" if needs_full_table else "REQUEST_EXA_SNIPPET"
+        task_id = self.mesh_director.dispatch_grok_directive(
+            directive_type=directive_type,
+            target=query_or_url,
+            priority=1,
+            metadata={
+                "reason": reason,
+                "source_engine": "grok",
+                "include_domains": include_domains or ["irishstatutebook.ie", "gov.ie", "housing.gov.ie"]
+            }
+        )
+        return {
+            "dispatched": True,
+            "task_id": task_id,
+            "directive_type": directive_type,
+            "target": query_or_url,
+            "reason": reason
+        }
 
     def is_configured(self) -> bool:
         """Determines if a valid live API key is present."""

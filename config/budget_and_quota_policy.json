@@ -1,7 +1,8 @@
 {
   "policy_name": "HomePilot Internal Market Intelligence Budget & Quota Governance",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "target_monthly_budget_eur": 49.00,
+  "standard_tier_monthly_budget_eur": 226.00,
   "firecrawl": {
     "plan_tier": "Hobby",
     "cost_eur": 14.00,
@@ -24,21 +25,80 @@
       "grok-2-mini": {
         "input_per_million": 0.20,
         "output_per_million": 1.00
+      },
+      "grok-4.20-0309-non-reasoning": {
+        "input_per_million": 0.20,
+        "output_per_million": 1.00
       }
     }
   },
+  "exa_ai": {
+    "monthly_budget_eur": 50.00,
+    "monthly_budget_usd": 54.00,
+    "warning_threshold_usd": 45.00,
+    "hard_stop_usd": 54.00,
+    "estimated_cost_per_search_usd": 0.005,
+    "estimated_cost_per_similar_usd": 0.005,
+    "estimated_cost_per_contents_usd": 0.002,
+    "target_monthly_queries": 10000
+  },
+  "grok_conversational_subscription": {
+    "monthly_cost_eur": 35.00,
+    "billing_isolation": "separate_user_subscription_excluded_from_api_pool"
+  },
+  "tier_profiles": {
+    "hobby": {
+      "firecrawl_cost_eur": 14.00,
+      "firecrawl_credit_limit": 5000,
+      "firecrawl_warning_credits": 4500,
+      "firecrawl_daily_cap": 200,
+      "xai_budget_usd": 27.00,
+      "xai_warning_usd": 22.00,
+      "exa_budget_usd": 54.00,
+      "exa_warning_usd": 45.00
+    },
+    "standard": {
+      "firecrawl_cost_eur": 91.00,
+      "firecrawl_credit_limit": 100000,
+      "firecrawl_warning_credits": 85000,
+      "firecrawl_daily_cap": 3333,
+      "firecrawl_daily_burst_cap": 4000,
+      "xai_budget_eur": 50.00,
+      "xai_budget_usd": 54.00,
+      "xai_warning_usd": 45.00,
+      "exa_budget_eur": 50.00,
+      "exa_budget_usd": 54.00,
+      "exa_warning_usd": 45.00,
+      "grok_subscription_eur": 35.00,
+      "total_stack_eur": 226.00
+    }
+  },
   "storage_and_infra": {
-    "mongodb_tier": "Atlas_M0_Sandbox",
+    "mongodb_tier": "Atlas_M0_Free",
     "mongodb_storage_limit_mb": 512,
-    "redis_tier": "Upstash_Serverless",
-    "daily_command_limit": 10000,
-    "hosting_tier": "Render_Starter_Or_Local",
-    "monthly_infra_budget_eur": 10.00,
+    "mongodb_warning_watermark_mb": 410,
+    "mongodb_cost_eur": 0.00,
+    "aws_cloud_spend_eur": 0.00,
+    "redis_tier": "Optional_In_Memory_Fallback",
+    "hosting_tier": "Local_Or_Established_Free_Tier",
+    "monthly_infra_budget_eur": 0.00,
     "expected_actual_infra_eur": 0.00
+  },
+  "retention_policy": {
+    "document_versions_store_markdown": false,
+    "raw_markdown_retention_days": 180,
+    "raw_markdown_retention_label": "6 months",
+    "synapse_completed_retention_days": 30,
+    "synapse_completed_retention_label": "1 month",
+    "operational_logs_retention_days": 90,
+    "operational_logs_retention_label": "3 months (aligned with policy, terms & conditions)",
+    "exa_cache_retention_days": 7
   },
   "efficiency_rules": {
     "enforce_sha256_cache": true,
     "bypass_llm_on_hash_match": true,
+    "enforce_exa_sniper_prefilter": true,
+    "enforce_atlas_m0_zlib_compression": true,
     "min_composite_score_for_grok_deep_dive": 70.0,
     "allow_grok_on_statutory_policy_diff": true,
     "strip_boilerplate_prior_to_prompt": true,

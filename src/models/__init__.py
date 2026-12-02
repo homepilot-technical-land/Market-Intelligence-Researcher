@@ -12,6 +12,10 @@ from .campaign import CampaignOpportunity
 from .asset import GeneratedAsset, AssetPayload
 from .agent_run import AgentRun
 from .persona import AudiencePersona, InfluencesOnPerceptions, BPMJourneyMapping, ThreeRsDutyAllocation
+from .temporal import LifecycleStatus, TransactionTime, ValidTime, BiTemporalRecord
+from .knowledge_graph import CanonicalEntity, EntityRef, KnowledgeRelationship
+from .claim import SourceTier, VerificationStatus, AtomicClaim
+from .opportunity import ResearchOpportunity
 
 # Aliases matching collections directly
 Source = IntelligenceSource
@@ -56,4 +60,15 @@ __all__ = [
     "InfluencesOnPerceptions",
     "BPMJourneyMapping",
     "ThreeRsDutyAllocation",
+    "LifecycleStatus",
+    "TransactionTime",
+    "ValidTime",
+    "BiTemporalRecord",
+    "CanonicalEntity",
+    "EntityRef",
+    "KnowledgeRelationship",
+    "SourceTier",
+    "VerificationStatus",
+    "AtomicClaim",
+    "ResearchOpportunity"
 ]

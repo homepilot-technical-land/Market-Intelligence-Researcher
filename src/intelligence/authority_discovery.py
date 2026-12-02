@@ -186,3 +186,56 @@ class AuthoritySourceDiscoveryEngine:
 
         logger.info(f"Discovered {len(new_candidates)} new candidate sources via Firecrawl dynamic search.")
         return new_candidates
+
+    def propagate_exemplar_across_counties(
+        self,
+        exemplar_url: str,
+        exa_connector: Optional[Any] = None,
+        mesh_director: Optional[Any] = None,
+        num_results: int = 10
+    ) -> List[SourceCandidate]:
+        """Sequence B (Lateral Cross-County Propagation via Exa /find_similar):
+        Takes a verified Exemplar URL (e.g. Meath affordable housing policy) and automatically
+        discovers matching policy portals across all other Irish Local Authorities.
+        """
+        from src.connectors.exa_connector import ExaConnector
+        exa = exa_connector or ExaConnector(repository=self.repo)
+
+        res = exa.find_similar(
+            url=exemplar_url,
+            num_results=num_results,
+            include_domains=["*.gov.ie", "*.ie"]
+        )
+        if not res.get("success") or not res.get("results"):
+            return []
+
+        discovered_candidates: List[SourceCandidate] = []
+        for item in res["results"]:
+            url = item.get("url", "")
+            title = item.get("title", "")
+            if not url:
+                continue
+            parsed = urlparse(url)
+            domain = (parsed.netloc or "").lower()
+            root_url = f"{parsed.scheme}://{parsed.netloc}/"
+            candidate_id = f"cand_exa_{domain.replace('.', '_')}"
+            cand = SourceCandidate(
+                candidate_id=candidate_id,
+                name=title or domain,
+                root_url=root_url,
+                ecosystem="Local authority housing & planning",
+                publisher_identity="Local Planning Authority (Exa Lateral Discovery)",
+                authority_score=93.0 if ("coco.ie" in domain or "gov.ie" in domain or "council.ie" in domain) else 85.0,
+                justification=f"Laterally propagated from verified exemplar {exemplar_url} via Exa /findSimilar.",
+                identified_gap="All-Ireland 31-county scheme parity",
+                review_status="pending_approval",
+                discovered_at=datetime.now(timezone.utc)
+            )
+            self.repo.add_candidate_source(cand)
+            discovered_candidates.append(cand)
+
+        if mesh_director and hasattr(mesh_director, "ingest_exa_discovery"):
+            mesh_director.ingest_exa_discovery(res["results"], origin_query=f"findSimilar:{exemplar_url}")
+
+        logger.info(f"Exa lateral propagation discovered {len(discovered_candidates)} analogous council portals from {exemplar_url}.")
+        return discovered_candidates
