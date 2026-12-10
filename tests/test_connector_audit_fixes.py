@@ -301,7 +301,9 @@ def test_xai_responses_extracts_real_citations_and_blocks_hallucination():
     with patch.object(grok.client, "post", return_value=mock_resp_with_posts) as mock_post:
         intel = grok.synthesize_strategic_x_intelligence(topic="First Home Scheme", county="Meath")
         assert mock_post.call_args[0][0].endswith("/responses")
-        assert mock_post.call_args[1]["json"]["tools"] == [{"type": "x_search"}]
+        assert mock_post.call_args[1]["json"]["tools"][0]["type"] == "x_search"
+        assert "from_date" in mock_post.call_args[1]["json"]["tools"][0]
+        assert mock_post.call_args[1]["json"]["max_tool_calls"] == 2
         assert intel.verified_posts_found is True
         assert len(intel.source_posts) == 1
         assert intel.source_posts[0]["url"] == "https://x.com/IrishTimes/status/2090434735637950801"
@@ -360,7 +362,7 @@ def test_abstention_gate_claim_engine_and_briefing_dynamic_rules():
 
 
 # =====================================================================
-# 6. PlatformReadinessScorer Catches Live Faults
+# 6. PlatformReadinessScorer Catches Live Faults (Keys, Exa Cache, Round-Trip)
 # =====================================================================
 
 def test_readiness_scorer_catches_missing_api_key_fault(monkeypatch):
@@ -370,3 +372,79 @@ def test_readiness_scorer_catches_missing_api_key_fault(monkeypatch):
     assert result["grade"] != "A+"
     assert result["faults_count"] >= 1
     assert any("EXA_API_KEY" in f for f in result["faults"])
+
+
+def test_exa_rejects_poisoned_simulated_cache_and_readiness_flags_it():
+    repo = IntelligenceRepository()
+    # Inject a poisoned simulated cache entry directly into exa_cache
+    exa_live = ExaConnector(api_key="exa-fake-live-key", repository=repo, allow_simulation=False)
+    payload = {"query": "First Home Scheme ceilings", "type": "auto", "numResults": 2}
+    key = exa_live._make_cache_key("search", payload)
+    repo.set_exa_cache(key, {"success": True, "simulated": True, "results": [{"url": "https://dead.example/fake"}]}, endpoint="search")
+
+    assert repo.count_simulated_exa_cache() == 1
+    # Readiness scorer MUST detect the poisoned simulated cache row and drop below A+
+    readiness = PlatformReadinessScorer.evaluate(repository=repo)
+    assert readiness["healthy"] is False
+    assert readiness["grade"] != "A+"
+    assert any("poisoned simulated" in f for f in readiness["faults"])
+
+    # _check_cache MUST refuse simulated rows when allow_simulation=False and auto-purge them
+    assert exa_live._check_cache(key) is None
+    assert repo.count_simulated_exa_cache() == 0
+
+
+def test_xai_backfills_real_handles_for_i_status_urls_and_never_emits_at_i():
+    payload = {
+        "output": [
+            {
+                "type": "message",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": (
+                            '{"analysis": "Irish buyers discussed FHS.", '
+                            '"cited_posts": [{"post_id": "2121230107436069160", "author_handle": "@kenoflynnTD", '
+                            '"url": "https://x.com/kenoflynnTD/status/2121230107436069160", "summary": "Discussed €35k HTB"}], '
+                            '"buyer_pain_points": ["New-build eligibility"], '
+                            '"proposed_bot_communications": ["Explain HTB €35k"], '
+                            '"homepilot_product_alignment": ["HTB Estimator"]}'
+                        ),
+                        "annotations": [
+                            {"type": "url_citation", "url": "https://x.com/i/status/2121230107436069160", "title": "1"},
+                            {"type": "url_citation", "url": "https://x.com/i/status/9999999999999999999", "title": "2"},
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+    _, posts = GrokService._extract_x_citations_from_responses_payload(payload)
+    # Second annotation was rejected by cited_posts filter (e.g., UK/Australian post); only kept Irish post survives
+    assert len(posts) == 1
+    assert posts[0]["author_handle"] == "@kenoflynnTD"
+    assert posts[0]["url"] == "https://x.com/kenoflynnTD/status/2121230107436069160"
+
+    # Also verify non-JSON /i/status/ URL never emits "@i"
+    payload_no_json = {
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": "Plain text.", "annotations": [{"type": "url_citation", "url": "https://x.com/i/status/9999999999999999999", "title": "1"}]}]}]
+    }
+    _, posts_plain = GrokService._extract_x_citations_from_responses_payload(payload_no_json)
+    assert len(posts_plain) == 1
+    assert posts_plain[0]["author_handle"] == ""
+
+
+def test_firecrawl_search_excludes_video_social_and_ranks_official_irish_first():
+    from src.connectors.firecrawl_connector import FirecrawlConnector
+    fc = FirecrawlConnector(api_key="fc-test-key")
+    exclusions = fc._default_search_exclusions("First Home Scheme Ireland price ceilings")
+    assert "youtube.com" in exclusions
+    assert "facebook.com" in exclusions
+    # Explicit site:facebook.com queries still permitted
+    fb_exclusions = fc._default_search_exclusions("site:facebook.com First Time Buyers Ireland")
+    assert "facebook.com" not in fb_exclusions
+    # Official .ie portals outrank news, which outranks generic blogs, which outranks YouTube
+    assert fc._authority_rank("https://www.firsthomescheme.ie/about-the-scheme/property-price-ceilings/") < fc._authority_rank("https://www.rte.ie/news/housing")
+    assert fc._authority_rank("https://www.rte.ie/news/housing") < fc._authority_rank("https://randomblog.com/ireland")
+    assert fc._authority_rank("https://randomblog.com/ireland") < fc._authority_rank("https://www.youtube.com/shorts/abc123")
+

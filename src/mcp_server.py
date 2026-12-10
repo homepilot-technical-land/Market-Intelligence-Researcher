@@ -302,13 +302,22 @@ def sync_statutory_benchmarks(force: bool = False) -> Dict[str, Any]:
 
 @server.tool()
 def submit_knowledge_gap(topic: str, questions: List[str]) -> Dict[str, Any]:
-    """Submit an unanswered market question or missing policy wire into the research backlog. The autonomous background crawler will schedule a targeted crawl to resolve this gap.
+    """Submit an unanswered market question or missing policy wire into the research backlog.
+    Verifies immediate MongoDB read-back before returning.
     
     Args:
         topic: The specific market friction or policy area lacking data.
         questions: Specific questions to be investigated by the crawler.
     """
     import uuid
+    is_prod = os.getenv("PYTHON_ENV", "").lower() == "production" or os.getenv("RENDER", "").lower() == "true"
+    if is_prod and not repo._connected:
+        return {
+            "status": "error_mongodb_disconnected",
+            "mongodb_connected": False,
+            "read_back_verified": False,
+            "error": "MongoDB Atlas is disconnected in production — refusing ephemeral memory write."
+        }
     obj_id = f"gap_{uuid.uuid4().hex[:8]}"
     obj = ResearchObjective(
         objective_id=obj_id,
@@ -317,10 +326,39 @@ def submit_knowledge_gap(topic: str, questions: List[str]) -> Dict[str, Any]:
         core_questions=questions
     )
     repo.save_research_objective(obj)
+    verified = repo.get_research_objective(obj_id) is not None
     return {
-        "status": "queued_for_crawler",
+        "status": "queued_for_crawler" if verified else "write_unverified",
         "objective_id": obj_id,
-        "message": "Knowledge gap recorded. The autonomous scheduler daemon will dispatch a targeted crawl to resolve this."
+        "mongodb_connected": repo._connected,
+        "read_back_verified": verified,
+        "message": "Knowledge gap recorded and read-back verified in MongoDB. Use list_knowledge_gaps() to inspect."
+    }
+
+
+@server.tool()
+def delete_test_record(
+    doc_id: Optional[str] = None,
+    objective_id: Optional[str] = None
+) -> Dict[str, Any]:
+    """Delete a synthetic test/probe record or knowledge gap by ID across MongoDB collections.
+    Use after running write-then-read-back connector verification checks so no junk records remain.
+
+    Args:
+        doc_id: Optional research record doc_id to delete (e.g. 'grok_doc_xxxxxxxx').
+        objective_id: Optional knowledge gap objective_id to delete (e.g. 'gap_xxxxxxxx').
+    """
+    if not doc_id and not objective_id:
+        return {"status": "error", "error": "Provide at least one of doc_id or objective_id."}
+    deleted = repo.delete_records_by_ids(
+        doc_ids=[doc_id] if doc_id else [],
+        objective_ids=[objective_id] if objective_id else []
+    )
+    return {
+        "status": "deleted",
+        "doc_id": doc_id,
+        "objective_id": objective_id,
+        "deleted_counts": deleted,
     }
 
 @server.tool()
@@ -358,6 +396,15 @@ def submit_research_assessment(
     from src.models.document import ExtractedDocument
     from src.models.evidence import SourceEvidence
     from src.models.insight import MarketInsight, ScoringBreakdown, TenQuestionsAnalysis
+
+    is_prod = os.getenv("PYTHON_ENV", "").lower() == "production" or os.getenv("RENDER", "").lower() == "true"
+    if is_prod and not repo._connected:
+        return {
+            "status": "error_mongodb_disconnected",
+            "mongodb_connected": False,
+            "read_back_verified": False,
+            "error": "MongoDB Atlas is disconnected in production — refusing ephemeral memory write."
+        }
 
     uid = uuid.uuid4().hex[:8]
     doc_id = f"grok_doc_{uid}"
@@ -427,16 +474,20 @@ def submit_research_assessment(
         created_at=now
     )
     repo.save_insight(insight)
+    doc_verified = repo.get_document(doc_id) is not None
+    ev_verified = any(e.doc_id == doc_id for e in repo.search_evidence(query=doc_id, limit=3))
 
     return {
-        "status": "persisted_to_mongodb",
+        "status": "persisted_to_mongodb" if (doc_verified and ev_verified) else "write_unverified",
         "doc_id": doc_id,
         "evidence_id": ev_id,
         "insight_id": ins_id,
         "category": category,
         "county": county,
         "composite_score": confidence_score,
-        "message": "Research assessment successfully recorded in MongoDB. The Theme Clustering Engine and Daily Morning Briefing will dynamically synthesize this evidence."
+        "mongodb_connected": repo._connected,
+        "read_back_verified": bool(doc_verified and ev_verified),
+        "message": "Research assessment recorded and read-back verified in MongoDB. Use get_research_record(doc_id) or search_evidence_pool() to read it back."
     }
 
 @server.tool()
@@ -739,11 +790,11 @@ def synthesize_x_discourse(
         buyer_type: Target buyer persona filter ('first_time_buyer', 'second_time_buyer', or 'both').
     """
     if buyer_type == "second_time_buyer":
-        focus_topic = f"{topic} (focus: second-time buyers, home movers, trading up, negative equity, chain sales)"
+        focus_topic = f"{topic} (Republic of Ireland second-time buyers, home movers, trading up)"
     elif buyer_type == "first_time_buyer":
-        focus_topic = f"{topic} (focus: first-time buyers, Help to Buy, First Home Scheme, starter homes)"
+        focus_topic = f"{topic} (Republic of Ireland first-time buyers, Irish Help to Buy EUR, Irish First Home Scheme)"
     else:
-        focus_topic = f"{topic} (focus: both first-time buyers and second-time home movers)"
+        focus_topic = f"{topic} (Republic of Ireland first-time buyers and home movers)"
         
     intel = grok_svc.synthesize_strategic_x_intelligence(topic=focus_topic, county=county)
     return intel.model_dump()

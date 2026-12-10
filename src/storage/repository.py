@@ -1053,6 +1053,91 @@ class IntelligenceRepository:
 
         return deleted
 
+    def count_simulated_exa_cache(self) -> int:
+        """Counts any poisoned `simulated: True` responses stored in MongoDB exa_cache."""
+        if self._connected and self.db_manager.db is not None:
+            return int(self.db_manager.db.exa_cache.count_documents({"response.simulated": True}))
+        return sum(
+            1 for entry in self._store.get("exa_cache", {}).values()
+            if (entry.get("response") or {}).get("simulated") is True
+        )
+
+    def purge_simulated_exa_cache(self) -> int:
+        """Deletes any poisoned `simulated: True` responses from exa_cache (MongoDB + memory)."""
+        removed = 0
+        if self._connected and self.db_manager.db is not None:
+            removed = int(self.db_manager.db.exa_cache.delete_many({"response.simulated": True}).deleted_count)
+        for k in [
+            k for k, v in list(self._store.get("exa_cache", {}).items())
+            if (v.get("response") or {}).get("simulated") is True
+        ]:
+            self._store["exa_cache"].pop(k, None)
+            if not self._connected:
+                removed += 1
+        return removed
+
+    def verify_write_read_roundtrip(self) -> Dict[str, Any]:
+        """Executes a lightweight live write -> read-back -> delete round-trip probe across
+        documents, evidence_records, and research_objectives to verify persistence health."""
+        import uuid
+        probe_uid = uuid.uuid4().hex[:8]
+        probe_doc_id = f"_health_doc_{probe_uid}"
+        probe_ev_id = f"_health_ev_{probe_uid}"
+        probe_gap_id = f"_health_gap_{probe_uid}"
+        probe_token = f"probe_tok_{probe_uid}"
+
+        try:
+            doc = ExtractedDocument(
+                doc_id=probe_doc_id,
+                source_id="health_probe",
+                url=f"health://probe/{probe_uid}",
+                title=f"Health Probe {probe_token}",
+                markdown=f"Round-trip probe {probe_token}",
+                cleaned_text=f"Round-trip probe {probe_token}",
+                content_hash=f"hash_{probe_uid}"
+            )
+            self.save_document(doc)
+            self.add_evidence(SourceEvidence(
+                evidence_id=probe_ev_id,
+                doc_id=probe_doc_id,
+                source_url=f"health://probe/{probe_uid}",
+                claim=f"Round-trip verification {probe_token}",
+                verbatim_quote=probe_token,
+                confidence_tier=1
+            ))
+            self.save_research_objective(ResearchObjective(
+                objective_id=probe_gap_id,
+                title=f"Health Gap Probe {probe_token}",
+                strategic_dimension="health_probe",
+                core_questions=[f"Can gap {probe_token} be read back?"]
+            ))
+
+            doc_ok = self.get_document(probe_doc_id) is not None
+            ev_hits = self.search_evidence(query=probe_token, limit=3)
+            ev_ok = any(e.doc_id == probe_doc_id for e in ev_hits)
+            gap_hits = self.list_research_objectives(limit=10)
+            gap_ok = any(g.objective_id == probe_gap_id for g in gap_hits)
+
+            return {
+                "ok": bool(doc_ok and ev_ok and gap_ok),
+                "doc_readback_ok": doc_ok,
+                "evidence_search_readback_ok": ev_ok,
+                "gap_readback_ok": gap_ok,
+            }
+        except Exception as e:
+            return {
+                "ok": False,
+                "doc_readback_ok": False,
+                "evidence_search_readback_ok": False,
+                "gap_readback_ok": False,
+                "error": str(e),
+            }
+        finally:
+            try:
+                self.delete_records_by_ids(doc_ids=[probe_doc_id], objective_ids=[probe_gap_id])
+            except Exception:
+                pass
+
     def get_storage_efficiency_stats(self) -> Dict[str, Any]:
         """Returns Atlas M0 Free Tier storage compression, cache efficiency & policy retention stats."""
         return {

@@ -94,18 +94,33 @@ class ExaConnector:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def _check_cache(self, cache_key: str) -> Optional[Dict[str, Any]]:
+        """Reads cached Exa response, NEVER returning poisoned `simulated: True` entries
+        when simulation is disabled (production / live API mode)."""
         if self.cache_client and hasattr(self.cache_client, "get_exa_cache"):
             cached = self.cache_client.get_exa_cache(cache_key)
             if cached:
-                return {**cached, "cache_hit": True}
+                if cached.get("simulated") and not self.allow_simulation:
+                    logger.warning("Ignoring poisoned simulated Exa cache entry in MongoDB.")
+                    if hasattr(self.cache_client, "purge_simulated_exa_cache"):
+                        try:
+                            self.cache_client.purge_simulated_exa_cache()
+                        except Exception:
+                            pass
+                else:
+                    return {**cached, "cache_hit": True}
         if cache_key in self._memory_cache:
-            return {**self._memory_cache[cache_key], "cache_hit": True}
+            mem = self._memory_cache[cache_key]
+            if not (mem.get("simulated") and not self.allow_simulation):
+                return {**mem, "cache_hit": True}
         return None
 
     def _store_cache(self, cache_key: str, response: Dict[str, Any], endpoint: str):
         if not response.get("success"):
             return
         self._memory_cache[cache_key] = response
+        # NEVER persist simulated/fake URL responses into shared MongoDB exa_cache
+        if response.get("simulated"):
+            return
         if self.cache_client and hasattr(self.cache_client, "set_exa_cache"):
             try:
                 self.cache_client.set_exa_cache(cache_key, response, endpoint=endpoint)
@@ -225,6 +240,21 @@ class ExaConnector:
         if norm_contents:
             payload["contents"] = norm_contents
 
+        if not self.is_configured():
+            if not self.allow_simulation:
+                logger.error("Exa API key not configured and simulation disabled — failing closed for /search.")
+                return self._unconfigured_error("search", {"query": query})
+            cache_key = self._make_cache_key("search", payload)
+            if use_cache:
+                cached = self._check_cache(cache_key)
+                if cached:
+                    return cached
+            logger.info("Exa API key not configured (test mode). Using deterministic simulation.")
+            sim = self._simulate_search(query, include_domains, num_results)
+            if use_cache:
+                self._store_cache(cache_key, sim, "search")
+            return sim
+
         cache_key = self._make_cache_key("search", payload)
         if use_cache:
             cached = self._check_cache(cache_key)
@@ -238,16 +268,6 @@ class ExaConnector:
             if not allowed:
                 logger.error(f"Exa search blocked by budget governor: {msg}")
                 return {"success": False, "query": query, "error": msg, "results": []}
-
-        if not self.is_configured():
-            if not self.allow_simulation:
-                logger.error("Exa API key not configured and simulation disabled — failing closed for /search.")
-                return self._unconfigured_error("search", {"query": query})
-            logger.info("Exa API key not configured (test mode). Using deterministic simulation.")
-            sim = self._simulate_search(query, include_domains, num_results)
-            if use_cache:
-                self._store_cache(cache_key, sim, "search")
-            return sim
 
         url = f"{self.base_url}/search"
         try:
@@ -327,6 +347,21 @@ class ExaConnector:
         if norm_contents:
             payload["contents"] = norm_contents
 
+        if not self.is_configured():
+            if not self.allow_simulation:
+                logger.error("Exa API key not configured and simulation disabled — failing closed for /findSimilar.")
+                return self._unconfigured_error("findSimilar", {"target_url": url})
+            cache_key = self._make_cache_key("findSimilar", payload)
+            if use_cache:
+                cached = self._check_cache(cache_key)
+                if cached:
+                    return cached
+            logger.info("Exa API key not configured (test mode). Using deterministic simulation.")
+            sim = self._simulate_find_similar(url, include_domains, num_results)
+            if use_cache:
+                self._store_cache(cache_key, sim, "findSimilar")
+            return sim
+
         cache_key = self._make_cache_key("findSimilar", payload)
         if use_cache:
             cached = self._check_cache(cache_key)
@@ -337,16 +372,6 @@ class ExaConnector:
             allowed, msg = self.budget_tracker.can_consume_exa(estimated_cost_usd=0.005)
             if not allowed:
                 return {"success": False, "target_url": url, "error": msg, "results": []}
-
-        if not self.is_configured():
-            if not self.allow_simulation:
-                logger.error("Exa API key not configured and simulation disabled — failing closed for /findSimilar.")
-                return self._unconfigured_error("findSimilar", {"target_url": url})
-            logger.info("Exa API key not configured (test mode). Using deterministic simulation.")
-            sim = self._simulate_find_similar(url, include_domains, num_results)
-            if use_cache:
-                self._store_cache(cache_key, sim, "findSimilar")
-            return sim
 
         # Full DNS SSRF check prior to live API dispatch
         is_safe, ssrf_msg = SSRFProtector.is_safe_url(url)
@@ -451,6 +476,21 @@ class ExaConnector:
         if effective_max_age is not None:
             payload["maxAgeHours"] = effective_max_age
 
+        if not self.is_configured():
+            if not self.allow_simulation:
+                logger.error("Exa API key not configured and simulation disabled — failing closed for /contents.")
+                return self._unconfigured_error("contents")
+            cache_key = self._make_cache_key("contents", payload)
+            if use_cache:
+                cached = self._check_cache(cache_key)
+                if cached:
+                    return cached
+            logger.info("Exa API key not configured (test mode). Using deterministic simulation.")
+            sim = self._simulate_get_contents(safe_urls, highlights)
+            if use_cache:
+                self._store_cache(cache_key, sim, "contents")
+            return sim
+
         cache_key = self._make_cache_key("contents", payload)
         if use_cache:
             cached = self._check_cache(cache_key)
@@ -461,16 +501,6 @@ class ExaConnector:
             allowed, msg = self.budget_tracker.can_consume_exa(estimated_cost_usd=0.002 * len(safe_urls))
             if not allowed:
                 return {"success": False, "error": msg, "results": []}
-
-        if not self.is_configured():
-            if not self.allow_simulation:
-                logger.error("Exa API key not configured and simulation disabled — failing closed for /contents.")
-                return self._unconfigured_error("contents")
-            logger.info("Exa API key not configured (test mode). Using deterministic simulation.")
-            sim = self._simulate_get_contents(safe_urls, highlights)
-            if use_cache:
-                self._store_cache(cache_key, sim, "contents")
-            return sim
 
         endpoint = f"{self.base_url}/contents"
         try:

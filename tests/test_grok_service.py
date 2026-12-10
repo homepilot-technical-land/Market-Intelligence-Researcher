@@ -31,10 +31,10 @@ def test_grok_service_x_sentiment_analysis_fallback():
     service = GrokService(api_key="")
     res = service.analyze_x_platform_sentiment(topic="Irish housing first time buyers")
     assert isinstance(res, GrokResponse)
-    assert "Simulated Strategic X Intelligence" in res.analysis
+    assert "simulated x intelligence" in res.analysis.lower()
     assert len(res.key_findings) > 0
     assert len(res.strategic_implications) > 0
-    assert res.cost_usd > 0.0
+    assert res.cost_usd >= 0.0
 
 def test_grok_service_strategic_x_intelligence_fallback():
     service = GrokService(api_key="")

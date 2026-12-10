@@ -35,6 +35,23 @@ class FirecrawlConnector:
         "pinterest.com", "linkedin.com"
     ]
 
+    # Video/social noise excluded from general web search (unless explicitly requested via `site:<domain>`)
+    SEARCH_NOISE_DOMAINS = [
+        "youtube.com", "youtu.be", "m.youtube.com",
+        "facebook.com", "m.facebook.com", "fb.watch", "vimeo.com"
+    ]
+
+    # Authoritative Irish official & news domains prioritized at the top of web search results
+    AUTHORITATIVE_OFFICIAL_DOMAINS = (
+        "firsthomescheme.ie", "revenue.ie", "gov.ie", "citizensinformation.ie",
+        "centralbank.ie", "ccpc.ie", "cso.ie", "rtb.ie", "housingagency.ie",
+        "housing.gov.ie", "oireachtas.ie", "propertypriceregister.ie", "bpfi.ie"
+    )
+    AUTHORITATIVE_NEWS_DOMAINS = (
+        "rte.ie", "irishtimes.com", "independent.ie", "thejournal.ie",
+        "irishexaminer.com", "businesspost.ie", "breakingnews.ie", "newstalk.com"
+    )
+
     def __init__(
         self,
         api_key: Optional[str] = None,
@@ -557,9 +574,32 @@ For full details contact the relevant authority."""
     # 3. Search Endpoint (/v2/search) — Highlights, Sources, TBS & Domain Filters
     # =========================================================================
     def _default_search_exclusions(self, query: str) -> List[str]:
-        """Returns excluded domains while allowing explicit `site:<domain>` queries when requested."""
+        """Returns excluded social/video domains while allowing explicit `site:<domain>` queries when requested."""
         q_lower = query.lower()
-        return [d for d in self.STRICT_EXCLUDED_DOMAINS if f"site:{d}" not in q_lower]
+        combined = list(self.STRICT_EXCLUDED_DOMAINS) + list(self.SEARCH_NOISE_DOMAINS)
+        return [d for d in combined if f"site:{d}" not in q_lower]
+
+    @classmethod
+    def _authority_rank(cls, url: str) -> int:
+        """Ranks authoritative official Irish portals (0), Irish news/council `.ie` sites (1-2),
+        general web pages (3), and video/social noise (9)."""
+        host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+        if not host:
+            return 8
+        for d in cls.STRICT_EXCLUDED_DOMAINS + cls.SEARCH_NOISE_DOMAINS:
+            if host == d or host.endswith(f".{d}"):
+                return 9
+        for d in cls.AUTHORITATIVE_OFFICIAL_DOMAINS:
+            if host == d or host.endswith(f".{d}"):
+                return 0
+        if host.endswith(".gov.ie"):
+            return 0
+        for d in cls.AUTHORITATIVE_NEWS_DOMAINS:
+            if host == d or host.endswith(f".{d}"):
+                return 1
+        if host.endswith(".ie"):
+            return 2
+        return 3
 
     def search(
         self,
@@ -676,7 +716,21 @@ For full details contact the relevant authority."""
                             "markdown": item.get("markdown", "")
                         })
 
-                return results
+                # Filter out any leaked social/video noise domains (unless explicitly queried via site:)
+                # and prioritize official Irish government/statutory & Irish news pages first.
+                active_exclusions = payload.get("excludeDomains", [])
+                if active_exclusions:
+                    filtered_results = []
+                    for item in results:
+                        host = (urlparse(item.get("url", "")).hostname or "").lower().removeprefix("www.")
+                        if any(host == ex or host.endswith(f".{ex}") for ex in active_exclusions):
+                            continue
+                        filtered_results.append(item)
+                    if filtered_results:
+                        results = filtered_results
+
+                results.sort(key=lambda item: (self._authority_rank(item.get("url", "")), item.get("position") or 999))
+                return results[:limit]
             except Exception as e:
                 logger.error(f"Firecrawl v2 Search failed for query '{query}': {e}. Falling back to simulation.")
 

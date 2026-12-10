@@ -293,26 +293,57 @@ class GrokService:
     @staticmethod
     def _extract_x_citations_from_responses_payload(data: Dict[str, Any]) -> tuple:
         """Extracts assistant output text and verified X/Twitter post URL citations from an
-        xAI `/v1/responses` payload."""
+        xAI `/v1/responses` payload, resolving real author @handles (never returning '@i')."""
         text_chunks: List[str] = []
-        seen_urls = set()
-        source_posts: List[Dict[str, str]] = []
+        seen_post_ids: Dict[str, Dict[str, str]] = {}
+        ordered_posts: List[Dict[str, str]] = []
 
-        def _register_url(url: str, title: str = "") -> None:
+        def _register_url(url: str, title: str = "", author_hint: str = "") -> None:
             clean_url = (url or "").strip().rstrip(".,);]")
-            if not clean_url or clean_url in seen_urls:
+            if not clean_url:
                 return
             lower = clean_url.lower()
-            if "x.com/" in lower or "twitter.com/" in lower:
-                seen_urls.add(clean_url)
-                handle_match = re.search(r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]+)/status/(\d+)", clean_url, flags=re.IGNORECASE)
-                entry = {
-                    "url": clean_url,
-                    "author_handle": f"@{handle_match.group(1)}" if handle_match else "",
-                    "post_id": handle_match.group(2) if handle_match else "",
-                    "title": title or (f"X post by @{handle_match.group(1)}" if handle_match else "X post"),
-                }
-                source_posts.append(entry)
+            if "x.com/" not in lower and "twitter.com/" not in lower:
+                return
+
+            handle_match = re.search(
+                r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]+)/status/(\d+)",
+                clean_url,
+                flags=re.IGNORECASE,
+            )
+            raw_handle = handle_match.group(1) if handle_match else ""
+            post_id = handle_match.group(2) if handle_match else clean_url
+
+            # `/i/status/<id>` is X's handle-less permalink — NEVER emit "@i" as an author!
+            real_handle = ""
+            if raw_handle and raw_handle.lower() not in ("i", "web"):
+                real_handle = f"@{raw_handle}"
+            elif author_hint:
+                cleaned_hint = author_hint.strip().lstrip("@")
+                if cleaned_hint and cleaned_hint.lower() not in ("i", "web", "unknown"):
+                    real_handle = f"@{cleaned_hint}"
+
+            if post_id in seen_post_ids:
+                existing = seen_post_ids[post_id]
+                if not existing["author_handle"] and real_handle:
+                    existing["author_handle"] = real_handle
+                    existing["url"] = f"https://x.com/{real_handle.lstrip('@')}/status/{post_id}"
+                    existing["title"] = f"X post by {real_handle}"
+                return
+
+            canonical_url = (
+                f"https://x.com/{real_handle.lstrip('@')}/status/{post_id}"
+                if real_handle and post_id.isdigit()
+                else clean_url
+            )
+            entry = {
+                "url": canonical_url,
+                "author_handle": real_handle,
+                "post_id": post_id if post_id.isdigit() else "",
+                "title": f"X post by {real_handle}" if real_handle else (title or "X post"),
+            }
+            seen_post_ids[post_id] = entry
+            ordered_posts.append(entry)
 
         # 1. Inspect output[].content[] text & url_citation annotations (official xAI Responses format)
         for item in data.get("output", []) or []:
@@ -332,27 +363,80 @@ class GrokService:
                 _register_url(cit["url"], cit.get("title", ""))
 
         full_text = "\n".join(text_chunks).strip()
-        return full_text, source_posts
+
+        # 3. Backfill real @handles for `/i/status/<id>` URLs and respect Ireland-only `cited_posts` filtering
+        if full_text and ordered_posts:
+            parsed_json = GrokService._parse_structured_x_json(full_text)
+            if parsed_json and "cited_posts" in parsed_json and isinstance(parsed_json["cited_posts"], list):
+                kept_ids = set()
+                for cp in parsed_json["cited_posts"]:
+                    if not isinstance(cp, dict):
+                        continue
+                    cp_handle = str(cp.get("author_handle") or cp.get("handle") or "").strip()
+                    cp_url = str(cp.get("url") or "").strip()
+                    cp_id = str(cp.get("post_id") or "").strip()
+                    if not cp_id and cp_url:
+                        m = re.search(r"/status/(\d+)", cp_url)
+                        if m:
+                            cp_id = m.group(1)
+                    if cp_id and cp_id in seen_post_ids:
+                        kept_ids.add(cp_id)
+                        cleaned = cp_handle.lstrip("@")
+                        if cleaned and cleaned.lower() not in ("i", "web", "unknown"):
+                            seen_post_ids[cp_id]["author_handle"] = f"@{cleaned}"
+                            seen_post_ids[cp_id]["url"] = f"https://x.com/{cleaned}/status/{cp_id}"
+                            seen_post_ids[cp_id]["title"] = f"X post by @{cleaned}"
+                        if cp.get("summary"):
+                            seen_post_ids[cp_id]["summary"] = str(cp["summary"])
+                # Strictly drop any annotation URLs the model rejected (e.g. UK/Australian posts)
+                ordered_posts = [p for p in ordered_posts if (p.get("post_id") or p.get("url")) in kept_ids]
+            else:
+                # Non-JSON prose fallback: scan inline `@handle ... status/<id>` pairs
+                for entry in ordered_posts:
+                    if not entry["author_handle"] and entry["post_id"]:
+                        m = re.search(
+                            rf"@([A-Za-z0-9_]{{2,30}})[^\n]{{0,180}}?status/{re.escape(entry['post_id'])}",
+                            full_text,
+                            flags=re.IGNORECASE,
+                        )
+                        if m and m.group(1).lower() not in ("i", "web"):
+                            h = m.group(1)
+                            entry["author_handle"] = f"@{h}"
+                            entry["url"] = f"https://x.com/{h}/status/{entry['post_id']}"
+                            entry["title"] = f"X post by @{h}"
+
+        return full_text, ordered_posts
 
     @staticmethod
     def _parse_structured_x_json(raw_text: str) -> Optional[Dict[str, Any]]:
-        """Attempts to parse a JSON object from Responses output text (handling optional markdown fences)."""
+        """Parses the final complete JSON object from Responses output text, safely handling
+        optional markdown fences OR multiple concatenated JSON message chunks from xAI."""
         if not raw_text:
             return None
         candidate = raw_text.strip()
         fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", candidate, flags=re.DOTALL)
         if fence:
             candidate = fence.group(1)
-        else:
-            start = candidate.find("{")
-            end = candidate.rfind("}")
-            if start != -1 and end > start:
-                candidate = candidate[start:end + 1]
-        try:
-            parsed = json.loads(candidate)
-            return parsed if isinstance(parsed, dict) else None
-        except Exception:
-            return None
+
+        decoder = json.JSONDecoder()
+        parsed_objects: List[Dict[str, Any]] = []
+        idx = 0
+        n = len(candidate)
+        while idx < n:
+            brace = candidate.find("{", idx)
+            if brace == -1:
+                break
+            try:
+                obj, end_idx = decoder.raw_decode(candidate, brace)
+                if isinstance(obj, dict):
+                    parsed_objects.append(obj)
+                idx = end_idx
+            except Exception:
+                idx = brace + 1
+
+        if parsed_objects:
+            return parsed_objects[-1]
+        return None
 
     def synthesize_strategic_x_intelligence(
         self,
@@ -388,26 +472,32 @@ class GrokService:
 
         if self.is_configured():
             try:
+                from datetime import datetime, timedelta, timezone
+                from_date = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
                 system_prompt = (
-                    "You are the Strategic Intelligence & Social Discourse Engine for HomePilot (Irish Homeownership OS).\n"
-                    "You MUST use the native `x_search` tool to search real, live posts on X (Twitter) about Irish housing.\n\n"
-                    "STRICT GROUNDING RULES (ZERO HALLUCINATION):\n"
-                    "1. ONLY summarize, quote, or reference X posts actually returned by `x_search`.\n"
-                    "2. NEVER invent quotes, handles, statistics, or statutory price ceilings from memory.\n"
-                    "3. Do NOT guess Irish county First Home Scheme caps or Help to Buy limits — only mention a figure if a retrieved X post explicitly states it, and label it as a user claim on X.\n"
-                    "4. If `x_search` returns no relevant Irish housing posts for this query, explicitly state that no verified X posts were found and return empty lists.\n\n"
+                    "You are the Strategic Intelligence & Social Discourse Engine for HomePilot (Republic of Ireland Homeownership OS).\n"
+                    "You MUST use the native `x_search` tool to search ONLY real, recent posts on X (Twitter) about housing in the **Republic of Ireland**.\n\n"
+                    "STRICT GEOGRAPHIC & GROUNDING RULES (ZERO HALLUCINATION):\n"
+                    "1. **REPUBLIC OF IRELAND ONLY:** ONLY include posts about Ireland (Irish counties, Dublin/Cork/Galway/Meath/Kildare/Wicklow/Waterford, Revenue.ie, First Home Scheme Ireland, Central Bank of Ireland, EUR €).\n"
+                    "2. **STRICTLY EXCLUDE UK & AUSTRALIA:** Reject and discard ANY post about UK Help to Buy (gov.uk, GBP £, ISA, England/Wales/Scotland/Northern Ireland) or Australian Help to Buy / Home Guarantee Scheme (AUD $, NSW/Victoria/Queensland/Sydney/Melbourne).\n"
+                    "3. ONLY summarize or cite X posts actually returned by `x_search`. NEVER invent quotes, handles, statistics, or statutory ceilings from memory.\n"
+                    "4. For EVERY cited post, include the author's real `@handle` (never `@i`) and post ID.\n"
+                    "5. If `x_search` returns no relevant Republic of Ireland posts, explicitly state that none were found and return empty lists.\n\n"
                     "Return ONLY a valid JSON object with these exact keys:\n"
                     "{\n"
-                    '  "analysis": "Concise synthesis grounded strictly in the retrieved X posts (or stating none were found).",\n'
-                    '  "buyer_pain_points": ["Pain point grounded in retrieved X posts..."],\n'
-                    '  "proposed_bot_communications": ["Educational hook responding directly to the retrieved X posts..."],\n'
+                    '  "analysis": "Concise Ireland-only synthesis grounded strictly in retrieved X posts (or stating none were found).",\n'
+                    '  "cited_posts": [{"post_id": "123...", "author_handle": "@realhandle", "url": "https://x.com/realhandle/status/123...", "summary": "1-sentence summary of the Irish post"}],\n'
+                    '  "buyer_pain_points": ["Pain point grounded in retrieved Irish X posts..."],\n'
+                    '  "proposed_bot_communications": ["Educational hook responding directly to retrieved Irish X posts..."],\n'
                     '  "homepilot_product_alignment": ["Relevant HomePilot tool/feature..."]\n'
                     "}"
                 )
-                county_clause = f" in County {county}, Ireland" if county else " in Ireland"
+                county_clause = f" in County {county}, Republic of Ireland" if county else " in the Republic of Ireland"
                 user_prompt = (
-                    f"Use x_search to find real X posts about: '{topic}'{county_clause}. "
-                    "Filter out unrelated noise and return the grounded JSON synthesis."
+                    f"Use x_search with an Ireland-scoped X search query (include Ireland OR Irish OR Dublin OR Revenue.ie OR € and exclude UK/England/Australia) "
+                    f"to find recent Republic of Ireland posts about: '{topic}'{county_clause}. "
+                    "Return valid JSON with AT MOST 5 confirmed Republic of Ireland posts in `cited_posts` (with each author's real @handle, never @i). "
+                    "Keep `analysis` under 120 words and each list to 2-4 concise bullets."
                 )
 
                 headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
@@ -417,7 +507,10 @@ class GrokService:
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt}
                     ],
-                    "tools": [{"type": "x_search"}],
+                    "tools": [{"type": "x_search", "from_date": from_date}],
+                    "text": {"format": {"type": "json_object"}},
+                    "max_tool_calls": 2,
+                    "max_output_tokens": 1500,
                     "temperature": 0.1
                 }
                 res = self.client.post(f"{self.base_url}/responses", json=payload, headers=headers)
@@ -428,7 +521,11 @@ class GrokService:
                 usage = data.get("usage", {}) or {}
                 p_tokens = usage.get("input_tokens", usage.get("prompt_tokens", 0))
                 c_tokens = usage.get("output_tokens", usage.get("completion_tokens", 0))
-                cost = (p_tokens * 0.000002) + (c_tokens * 0.00001)
+                cost_ticks = usage.get("cost_in_usd_ticks")
+                if isinstance(cost_ticks, (int, float)) and cost_ticks > 0:
+                    cost = float(cost_ticks) / 1e10
+                else:
+                    cost = (p_tokens * 0.000002) + (c_tokens * 0.00001)
 
                 if self.budget_tracker:
                     self.budget_tracker.record_xai_consumption(

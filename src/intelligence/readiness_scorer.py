@@ -45,7 +45,7 @@ class PlatformReadinessScorer:
             faults.append(f"Catalog coverage below 90% ({s_catalog}/100).")
 
         # 2. Dimension 2: Ingestion & Sensory Resilience — LIVE credential & fail-closed audit (0-100)
-        s_ingestion, ingestion_details, ingestion_faults = cls._audit_ingestion()
+        s_ingestion, ingestion_details, ingestion_faults = cls._audit_ingestion(repository=repository)
         faults.extend(ingestion_faults)
 
         # 3. Dimension 3: Knowledge & Data Integrity — LIVE MongoDB, search filter & statutory freshness (0-100)
@@ -138,9 +138,9 @@ class PlatformReadinessScorer:
             return 50.0, {"error": str(e)}
 
     @classmethod
-    def _audit_ingestion(cls):
+    def _audit_ingestion(cls, repository: Optional[Any] = None):
         """Audits BOTH architectural wiring AND live runtime credentials / fail-closed safeguards
-        for Firecrawl v2, Exa AI, and xAI Grok (Responses API x_search)."""
+        for Firecrawl v2, Exa AI (including zero poisoned simulated cache rows), and xAI Grok."""
         score = 0.0
         checks: Dict[str, Any] = {}
         faults: List[str] = []
@@ -164,18 +164,29 @@ class PlatformReadinessScorer:
             checks["firecrawl_v2_live_configured"] = False
             faults.append(f"Firecrawl connector check failed: {e}")
 
-        # 2. Exa AI wiring + live API key + fail-closed check (25 pts)
+        # 2. Exa AI wiring + live API key + zero poisoned simulated cache check (25 pts)
         try:
             from src.connectors.exa_connector import ExaConnector
             exa = ExaConnector()
             wired = hasattr(exa, "search") and hasattr(exa, "find_similar") and hasattr(exa, "get_contents") and hasattr(exa, "_unconfigured_error")
             configured = exa.is_configured()
+            simulated_cache_rows = 0
+            if repository is not None and hasattr(repository, "count_simulated_exa_cache"):
+                simulated_cache_rows = repository.count_simulated_exa_cache()
+            cache_clean = simulated_cache_rows == 0
             checks["exa_connector_wired"] = wired
             checks["exa_live_configured"] = configured
+            checks["exa_cache_free_of_simulated_rows"] = cache_clean
+            checks["exa_simulated_cache_rows"] = simulated_cache_rows
             if wired:
                 score += 10.0
-            if configured:
+            if configured and cache_clean:
                 score += 15.0
+            elif configured and not cache_clean:
+                score += 5.0
+                faults.append(
+                    f"Exa cache contains {simulated_cache_rows} poisoned simulated entry(ies) in MongoDB exa_cache — purge required."
+                )
             else:
                 faults.append("Exa AI API key (EXA_API_KEY) is not configured — neural search unavailable (fail-closed in production).")
         except Exception as e:
@@ -286,7 +297,7 @@ class PlatformReadinessScorer:
             checks["mongodb_live_connected"] = False
             faults.append(f"MongoDB connectivity check failed: {e}")
 
-        # 3. Live Evidence Search Filter Verification (20 pts)
+        # 3. Live Evidence Search Filter + Write->Read-Back Round-Trip Verification (20 pts)
         try:
             if repo is not None and hasattr(repo, "search_evidence"):
                 # Non-matching sentinel query MUST return [] (catches the old unfiltered list_evidence bug!)
@@ -294,15 +305,27 @@ class PlatformReadinessScorer:
                 filter_ok = isinstance(sentinel_res, list) and len(sentinel_res) == 0
                 checks["evidence_search_filter_verified"] = filter_ok
                 if filter_ok:
-                    score += 20.0
+                    score += 10.0
                 else:
                     faults.append("Evidence search filter failed sentinel check (returned unrelated records for nonsense query).")
             else:
                 checks["evidence_search_filter_verified"] = False
                 faults.append("Repository does not implement filtered search_evidence().")
+
+            if repo is not None and hasattr(repo, "verify_write_read_roundtrip"):
+                rt = repo.verify_write_read_roundtrip()
+                checks["mongodb_write_read_roundtrip_verified"] = rt.get("ok", False)
+                if rt.get("ok"):
+                    score += 10.0
+                else:
+                    faults.append(f"MongoDB write-then-read-back probe failed: {rt}")
+            else:
+                checks["mongodb_write_read_roundtrip_verified"] = False
+                faults.append("Repository does not implement verify_write_read_roundtrip().")
         except Exception as e:
             checks["evidence_search_filter_verified"] = False
-            faults.append(f"Evidence search filter check failed: {e}")
+            checks["mongodb_write_read_roundtrip_verified"] = False
+            faults.append(f"Evidence search / round-trip check failed: {e}")
 
         # 4. Statutory Benchmarks Live Verification & Biweekly Freshness (30 pts)
         try:
