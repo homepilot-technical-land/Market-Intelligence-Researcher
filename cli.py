@@ -260,7 +260,14 @@ def main():
         else:
             print(f"! xAI Grok API: NOT CONFIGURED (Using simulation mode - set XAI_API_KEY in .env)")
 
-        # 4. Budget Burn Status
+        # 4. Exa AI API Status
+        exa_conn = getattr(pipeline, "exa_connector", None)
+        if exa_conn and exa_conn.is_configured():
+            print(f"✓ Exa AI API: CONFIGURED (Key: {exa_conn.api_key[:8]}..., Endpoint: {exa_conn.base_url})")
+        else:
+            print(f"! Exa AI API: NOT CONFIGURED (Using simulation mode - set EXA_API_KEY in .env)")
+
+        # 5. Budget Burn Status
         tracker = BudgetGovernanceTracker(repository=pipeline.repo, state_file="config/budget_burn_state.json")
         if live_fc_usage and live_fc_usage.get("success"):
             tracker.sync_with_firecrawl_usage(live_fc_usage)

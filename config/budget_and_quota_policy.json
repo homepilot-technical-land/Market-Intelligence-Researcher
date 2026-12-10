@@ -18,17 +18,13 @@
     "warning_threshold_usd": 22.00,
     "hard_stop_usd": 27.00,
     "model_rates": {
-      "grok-2": {
-        "input_per_million": 2.00,
-        "output_per_million": 10.00
-      },
-      "grok-2-mini": {
-        "input_per_million": 0.20,
-        "output_per_million": 1.00
-      },
       "grok-4.20-0309-non-reasoning": {
         "input_per_million": 0.20,
         "output_per_million": 1.00
+      },
+      "grok-4.20-0309-reasoning": {
+        "input_per_million": 2.00,
+        "output_per_million": 10.00
       }
     }
   },

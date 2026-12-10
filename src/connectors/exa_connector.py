@@ -119,29 +119,68 @@ class ExaConnector:
             pass
         return False
 
+    @staticmethod
+    def _livecrawl_to_max_age_hours(livecrawl: Optional[str]) -> Optional[int]:
+        """Maps deprecated Exa `livecrawl` modes to modern `maxAgeHours`."""
+        if not livecrawl:
+            return None
+        mapping = {
+            "always": 0,
+            "never": -1,
+            "fallback": 168,
+            "preferred": 24
+        }
+        return mapping.get(livecrawl.lower().strip())
+
+    @classmethod
+    def _normalize_contents(
+        cls,
+        contents: Optional[Dict[str, Any]],
+        max_age_hours: Optional[int] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Normalizes Exa `contents` dict to modern schema (`maxAgeHours`, no deprecated `livecrawl`)."""
+        if contents is None and max_age_hours is None:
+            return None
+        normalized = dict(contents or {})
+        legacy_lc = normalized.pop("livecrawl", None)
+        if max_age_hours is not None:
+            normalized["maxAgeHours"] = max_age_hours
+        elif "maxAgeHours" not in normalized and legacy_lc:
+            mapped = cls._livecrawl_to_max_age_hours(legacy_lc)
+            if mapped is not None:
+                normalized["maxAgeHours"] = mapped
+        return normalized
+
     # =========================================================================
-    # 1. Neural Semantic Search (/search)
+    # 1. Semantic Search (/search) — Exa Modern Schema (type="auto", maxAgeHours)
     # =========================================================================
     def search(
         self,
         query: str,
         num_results: int = 10,
-        search_type: str = "neural",
+        search_type: str = "auto",
         category: Optional[str] = None,
         include_domains: Optional[List[str]] = None,
         exclude_domains: Optional[List[str]] = None,
         start_published_date: Optional[str] = None,
         end_published_date: Optional[str] = None,
         contents: Optional[Dict[str, Any]] = None,
+        max_age_hours: Optional[int] = None,
         use_autoprompt: bool = True,
         use_cache: bool = True
     ) -> Dict[str, Any]:
-        """Performs semantic dense vector search against the web index."""
+        """Performs semantic web search via Exa POST /search.
+
+        Modern Exa API schema updates:
+        - Defaults to `type="auto"` (also supports "lite", "fast", "deep", "neural").
+        - Omits deprecated/ignored `useAutoprompt` from outbound payload (kept in signature for compatibility).
+        - Uses `contents.maxAgeHours` instead of deprecated `livecrawl`.
+        """
+        _ = use_autoprompt  # Deprecated & ignored by Exa API; retained in signature for backward compatibility
         payload: Dict[str, Any] = {
             "query": query,
             "numResults": num_results,
-            "type": search_type,
-            "useAutoprompt": use_autoprompt
+            "type": search_type
         }
         if category:
             payload["category"] = category
@@ -153,8 +192,9 @@ class ExaConnector:
             payload["startPublishedDate"] = start_published_date
         if end_published_date:
             payload["endPublishedDate"] = end_published_date
-        if contents:
-            payload["contents"] = contents
+        norm_contents = self._normalize_contents(contents, max_age_hours=max_age_hours)
+        if norm_contents:
+            payload["contents"] = norm_contents
 
         cache_key = self._make_cache_key("search", payload)
         if use_cache:
@@ -211,8 +251,19 @@ class ExaConnector:
             }
 
     # =========================================================================
-    # 2. Lateral Discovery: Find Similar (/findSimilar)
+    # 2. Lateral Discovery: Find Similar (/findSimilar with /search fallback)
     # =========================================================================
+    @staticmethod
+    def _build_similarity_search_query(url: str) -> str:
+        """Builds a natural-language /search replacement query when /findSimilar is deprecated or unavailable."""
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        slug_words = parsed.path.replace("/", " ").replace("-", " ").replace("_", " ").strip()
+        host = (parsed.hostname or "").replace("www.", "")
+        if slug_words:
+            return f"Official Irish pages similar to {slug_words} (reference: {host})"
+        return f"Official pages similar to {url}"
+
     def find_similar(
         self,
         url: str,
@@ -220,12 +271,19 @@ class ExaConnector:
         include_domains: Optional[List[str]] = None,
         exclude_domains: Optional[List[str]] = None,
         contents: Optional[Dict[str, Any]] = None,
+        max_age_hours: Optional[int] = None,
+        prefer_search: bool = False,
         use_cache: bool = True
     ) -> Dict[str, Any]:
-        """Finds structurally and contextually similar web documents for a target URL."""
+        """Finds structurally and contextually similar web documents for a target URL.
+
+        Resilient to Exa's `/findSimilar` deprecation: if `prefer_search=True` or `/findSimilar`
+        returns HTTP 400/404/410, automatically executes an equivalent natural-language `POST /search`.
+        """
         if self._is_blocked_internal_url(url):
             return {"success": False, "target_url": url, "error": f"Blocked by SSRF policy: {url}", "results": []}
 
+        norm_contents = self._normalize_contents(contents, max_age_hours=max_age_hours)
         payload: Dict[str, Any] = {
             "url": url,
             "numResults": num_results
@@ -234,8 +292,8 @@ class ExaConnector:
             payload["includeDomains"] = include_domains
         if exclude_domains:
             payload["excludeDomains"] = exclude_domains
-        if contents:
-            payload["contents"] = contents
+        if norm_contents:
+            payload["contents"] = norm_contents
 
         cache_key = self._make_cache_key("findSimilar", payload)
         if use_cache:
@@ -260,6 +318,36 @@ class ExaConnector:
         if not is_safe:
             return {"success": False, "target_url": url, "error": ssrf_msg, "results": []}
 
+        def _fallback_to_search() -> Dict[str, Any]:
+            from urllib.parse import urlparse
+            src_host = (urlparse(url).hostname or "").replace("www.", "")
+            eff_exclude = list(exclude_domains or [])
+            if src_host and src_host not in eff_exclude and not include_domains:
+                eff_exclude.append(src_host)
+            search_res = self.search(
+                query=self._build_similarity_search_query(url),
+                num_results=num_results,
+                search_type="auto",
+                include_domains=include_domains,
+                exclude_domains=eff_exclude or None,
+                contents=norm_contents,
+                use_cache=False
+            )
+            result = {
+                "success": search_res.get("success", False),
+                "target_url": url,
+                "results": search_res.get("results", []),
+                "resolved_via": "search_fallback"
+            }
+            if not result["success"] and search_res.get("error"):
+                result["error"] = search_res["error"]
+            if result["success"] and use_cache:
+                self._store_cache(cache_key, result, "findSimilar")
+            return result
+
+        if prefer_search:
+            return _fallback_to_search()
+
         endpoint = f"{self.base_url}/findSimilar"
         try:
             resp = self.client.post(endpoint, headers=self._get_headers(), json=payload)
@@ -275,6 +363,9 @@ class ExaConnector:
                 if use_cache:
                     self._store_cache(cache_key, result, "findSimilar")
                 return result
+            if resp.status_code in (400, 404, 410):
+                logger.warning(f"Exa /findSimilar returned HTTP {resp.status_code}; falling back to modern /search.")
+                return _fallback_to_search()
             logger.error(f"Exa findSimilar failed with status {resp.status_code}: {resp.text}")
             return {
                 "success": False,
@@ -300,10 +391,14 @@ class ExaConnector:
         text: bool = True,
         highlights: Optional[Dict[str, Any]] = None,
         summary: Optional[Dict[str, Any]] = None,
-        livecrawl: Optional[str] = "fallback",
+        max_age_hours: Optional[int] = None,
+        livecrawl: Optional[str] = None,
         use_cache: bool = True
     ) -> Dict[str, Any]:
-        """Retrieves cleaned text and semantic highlights for specific URLs."""
+        """Retrieves cleaned text and semantic highlights for specific URLs via Exa POST /contents.
+
+        Uses modern `maxAgeHours` (translating legacy `livecrawl` values if explicitly supplied).
+        """
         safe_urls = [u for u in urls if not self._is_blocked_internal_url(u)]
         if not safe_urls:
             return {"success": False, "error": "No safe public URLs supplied after SSRF filtering", "results": []}
@@ -316,8 +411,10 @@ class ExaConnector:
             payload["highlights"] = highlights
         if summary:
             payload["summary"] = summary
-        if livecrawl:
-            payload["livecrawl"] = livecrawl
+
+        effective_max_age = max_age_hours if max_age_hours is not None else self._livecrawl_to_max_age_hours(livecrawl)
+        if effective_max_age is not None:
+            payload["maxAgeHours"] = effective_max_age
 
         cache_key = self._make_cache_key("contents", payload)
         if use_cache:

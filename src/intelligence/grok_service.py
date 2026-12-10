@@ -40,10 +40,15 @@ class GrokService:
     - Monthly budget governance (€25 / ~$27 USD ceiling)
     """
 
+    DEFAULT_MODEL = "grok-4.20-0309-non-reasoning"
+    DEFAULT_REASONING_MODEL = "grok-4.20-0309-reasoning"
+    RETIRED_GROK2_PREFIXES = ("grok-2",)
+
     def __init__(
         self,
         api_key: Optional[str] = None,
         model: Optional[str] = None,
+        reasoning_model: Optional[str] = None,
         budget_tracker: Optional[Any] = None,
         mesh_director: Optional[Any] = None
     ):
@@ -52,7 +57,16 @@ class GrokService:
         else:
             self.api_key = api_key
 
-        self.model = model or os.getenv("GROK_MODEL", "grok-4.20-0309-non-reasoning")
+        resolved_model = model or os.getenv("GROK_MODEL", self.DEFAULT_MODEL)
+        if resolved_model.startswith(self.RETIRED_GROK2_PREFIXES):
+            logger.warning(
+                f"Retired xAI model '{resolved_model}' detected in configuration; "
+                f"automatically upgrading to '{self.DEFAULT_MODEL}'."
+            )
+            resolved_model = self.DEFAULT_MODEL
+
+        self.model = resolved_model
+        self.reasoning_model = reasoning_model or os.getenv("GROK_REASONING_MODEL", self.DEFAULT_REASONING_MODEL)
         self.budget_tracker = budget_tracker
         self.mesh_director = mesh_director
         self.base_url = "https://api.x.ai/v1"
@@ -76,9 +90,9 @@ class GrokService:
     ) -> Dict[str, Any]:
         """Routes content across the Three-Tier Cognitive Harness to maximize the €50/mo xAI budget:
         - Tier 0 (0 tokens): Deterministic Python regex/keyword gate discards noise.
-        - Tier 1 (High-velocity): grok-2-mini / grok-4.20-0309-non-reasoning for bulk claim extraction.
-        - Tier 2 (Deep synthesis): grok-2 Flagship for contradictions & statutory amendments.
-        - Tier 3 (Opportunity spawner): grok-2 Flagship for multi-perspective research generation.
+        - Tier 1 (High-velocity): grok-4.20-0309-non-reasoning for bulk claim extraction.
+        - Tier 2 (Deep synthesis): grok-4.20-0309-reasoning for contradictions & statutory amendments.
+        - Tier 3 (Opportunity spawner): grok-4.20-0309-reasoning for multi-perspective research generation.
         """
         lower_text = (text or "").lower()
         has_signal = any(term in lower_text for term in self.HOUSING_SIGNAL_TERMS)
@@ -95,7 +109,7 @@ class GrokService:
         if has_contradiction:
             return {
                 "tier": 2,
-                "model": "grok-2",
+                "model": self.reasoning_model,
                 "estimated_cost_usd": 0.012,
                 "action": "deep_contradiction_synthesis",
                 "reason": "Contradiction or statutory conflict requires Flagship reasoning."
@@ -104,7 +118,7 @@ class GrokService:
         if is_opportunity_spawn:
             return {
                 "tier": 3,
-                "model": "grok-2",
+                "model": self.reasoning_model,
                 "estimated_cost_usd": 0.008,
                 "action": "opportunity_query_generation",
                 "reason": "Multi-perspective research opportunity synthesis."
@@ -112,7 +126,7 @@ class GrokService:
 
         return {
             "tier": 1,
-            "model": self.model or "grok-2-mini",
+            "model": self.model or self.DEFAULT_MODEL,
             "estimated_cost_usd": 0.002,
             "action": "high_velocity_claim_extraction",
             "reason": "Standard housing document routed to high-velocity Tier 1 model."

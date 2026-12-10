@@ -203,11 +203,12 @@ def test_grok_three_tier_harness_and_active_mesh_commander():
     # Tier 2: Contradiction escalation
     t2 = grok.select_cognitive_tier("Rate conflict 3.35% vs 4.0%", has_contradiction=True)
     assert t2["tier"] == 2
-    assert t2["model"] == "grok-2"
+    assert t2["model"] == "grok-4.20-0309-reasoning"
 
     # Tier 3: Opportunity spawner
     t3 = grok.select_cognitive_tier("Generate county gap queries", is_opportunity_spawn=True)
     assert t3["tier"] == 3
+    assert t3["model"] == "grok-4.20-0309-reasoning"
 
     # Active Cognitive Commander dispatching to Synapse Mesh
     d1 = grok.direct_sensory_investigation("S.I. No. 412/2025 LAHL rate cap", needs_full_table=False)
