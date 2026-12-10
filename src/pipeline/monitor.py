@@ -58,9 +58,14 @@ class FeedMonitoringPipeline:
                 if any(x in url.lower() for x in ["/privacy", "/cookie", "/career", "/terms"]):
                     continue
 
-                scrape_data = self.connector.scrape_url(url)
+                scrape_data = self.connector.scrape_url(
+                    url,
+                    max_age=0,
+                    change_tracking={"modes": ["git-diff"], "tag": source.cadence or "daily"}
+                )
                 raw_markdown = scrape_data.get("markdown", "")
                 title = scrape_data.get("title", "")
+                ct_info = scrape_data.get("change_tracking") or {}
                 
                 new_doc = DocumentNormaliser.normalise(
                     source_id=source.source_id,
@@ -74,7 +79,7 @@ class FeedMonitoringPipeline:
                 existing_doc = self.repo.get_latest_document_by_url(url)
 
                 if existing_doc:
-                    if existing_doc.content_hash == new_doc.content_hash:
+                    if ct_info.get("changeStatus") == "same" or existing_doc.content_hash == new_doc.content_hash:
                         results["idempotent_no_ops"] += 1
                         continue # Idempotent no-op: zero LLM cost
                     else:

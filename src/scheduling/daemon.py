@@ -13,7 +13,7 @@ import signal
 import asyncio
 import logging
 from typing import Dict, Any, Optional, List
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from src.storage.repository import IntelligenceRepository
 from src.pipeline.runner import MarketIntelligencePipeline
@@ -115,6 +115,27 @@ class ProductionSchedulerDaemon:
             logger.error(f"Error executing daily briefing job: {e}")
             return {"status": "failed", "error": str(e)}
 
+    @staticmethod
+    def _normalize_utc(dt: Optional[datetime]) -> Optional[datetime]:
+        if dt is None:
+            return None
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+    @classmethod
+    def is_source_due(cls, source: Any, now_utc: Optional[datetime] = None) -> bool:
+        """Determines whether an active source is due for discovery based on its cadence."""
+        now = now_utc or datetime.now(timezone.utc)
+        cadence = (getattr(source, "cadence", "daily") or "daily").lower()
+        last_crawled = cls._normalize_utc(getattr(source, "last_crawled_at", None))
+
+        if cadence in ["daily", "continuous", "hourly_12"]:
+            return True
+        if cadence == "weekly":
+            return last_crawled is None or (now - last_crawled) >= timedelta(days=7)
+        if cadence == "on_release":
+            return last_crawled is None or (now - last_crawled) >= timedelta(days=14)
+        return False
+
     def execute_cadence_monitor_job(
         self,
         max_sources: Optional[int] = None,
@@ -123,7 +144,7 @@ class ProductionSchedulerDaemon:
         """Job 2: Evaluates active sources and runs scheduled discovery on due sources.
         
         Uses least-recently-crawled round-robin sorting to guarantee that all seed sources
-        receive progressive and balanced coverage over time without starvation.
+        (daily, continuous, weekly) receive progressive and balanced coverage over time.
         Extracts and reconciles atomic claims into the knowledge graph.
         """
         logger.info("Executing scheduled source cadence monitor job...")
@@ -144,6 +165,7 @@ class ProductionSchedulerDaemon:
             return s.last_crawled_at
 
         sources = sorted(sources, key=get_crawl_key)
+        now_utc = datetime.now(timezone.utc)
         checked_count = 0
         discovered_total = 0
         documents_ingested = 0
@@ -151,8 +173,8 @@ class ProductionSchedulerDaemon:
         for source in sources:
             if max_sources is not None and checked_count >= max_sources:
                 break
-            # Check cadence
-            if source.cadence in ["daily", "continuous"]:
+            # Check cadence eligibility (supports daily, continuous, hourly_12, weekly, on_release)
+            if self.is_source_due(source, now_utc=now_utc):
                 try:
                     urls = self.pipeline.run_source_discovery(source.source_id, limit=20)
                     checked_count += 1
@@ -189,37 +211,92 @@ class ProductionSchedulerDaemon:
             "time": self.last_cadence_run.isoformat()
         }
 
-    def execute_closed_loop_gap_job(self) -> Dict[str, Any]:
-        """Job 3: Batches unanswered knowledge gaps and dispatches targeted research."""
+    def execute_closed_loop_gap_job(self, max_gaps: int = 5) -> Dict[str, Any]:
+        """Job 3: Batches unanswered knowledge gaps and dispatches targeted research.
+
+        Supports both legacy `status: "pending_investigation"` documents and GrokBot MCP
+        `submit_knowledge_gap` ResearchObjective records (`strategic_dimension: "knowledge_gap_backlog"`,
+        `active: True`, `title` / `core_questions`).
+        """
         logger.info("Executing closed-loop knowledge gap batch processor...")
-        # Check pending gaps
-        gaps = []
+        gaps: List[Dict[str, Any]] = []
         if self.repo._connected and self.repo.db_manager.db is not None:
-            cursor = self.repo.db_manager.db.research_objectives.find({"status": "pending_investigation"})
+            gap_query = {
+                "$or": [
+                    {"status": "pending_investigation"},
+                    {
+                        "strategic_dimension": "knowledge_gap_backlog",
+                        "active": True,
+                        "status": {"$nin": ["investigated", "resolved"]}
+                    }
+                ]
+            }
+            cursor = self.repo.db_manager.db.research_objectives.find(gap_query).sort("created_at", 1).limit(max_gaps)
             gaps = list(cursor)
+        else:
+            for obj in self.repo._store.get("research_objectives", {}).values():
+                is_legacy = obj.get("status") == "pending_investigation"
+                is_mcp_gap = (
+                    obj.get("strategic_dimension") == "knowledge_gap_backlog"
+                    and obj.get("active", True) is True
+                    and obj.get("status") not in ("investigated", "resolved")
+                )
+                if is_legacy or is_mcp_gap:
+                    gaps.append(obj)
+            gaps = gaps[:max_gaps]
 
         resolved_count = 0
+        gaps_resolved = 0
         for gap in gaps:
-            # Targeted query via Firecrawl search
-            gap_topic = gap.get("topic", "")
+            core_questions = gap.get("core_questions") or []
+            gap_topic = (
+                gap.get("topic")
+                or gap.get("title")
+                or (core_questions[0] if isinstance(core_questions, list) and core_questions else "")
+            ).strip()
             if gap_topic and self.pipeline.connector.is_configured():
                 try:
                     results = self.pipeline.connector.search(query=f"site:.ie {gap_topic}", limit=2)
+                    gap_ingested = 0
                     for r in results:
                         u = r.get("url")
                         if u:
-                            self.pipeline.process_url(source_id="gov_ie_housing", url=u)
-                            resolved_count += 1
-                    if self.repo._connected and self.repo.db_manager.db is not None:
+                            doc = self.pipeline.process_url(source_id="gov_ie_housing", url=u)
+                            if doc:
+                                self.pipeline.analyze_document_intelligence(doc)
+                                extracted_claims = self.claim_engine.extract_claims_from_text(
+                                    text=doc.markdown,
+                                    source_url=u
+                                )
+                                for clm in extracted_claims:
+                                    self.claim_engine.process_and_reconcile_claim(clm)
+                                resolved_count += 1
+                                gap_ingested += 1
+                    now_utc = datetime.now(timezone.utc)
+                    update_fields = {
+                        "status": "investigated",
+                        "active": False,
+                        "resolved_at": now_utc,
+                        "urls_ingested": gap_ingested
+                    }
+                    if self.repo._connected and self.repo.db_manager.db is not None and "_id" in gap:
                         self.repo.db_manager.db.research_objectives.update_one(
                             {"_id": gap["_id"]},
-                            {"$set": {"status": "investigated", "resolved_at": datetime.now(timezone.utc)}}
+                            {"$set": update_fields}
                         )
+                    elif gap.get("objective_id") in self.repo._store.get("research_objectives", {}):
+                        self.repo._store["research_objectives"][gap["objective_id"]].update(update_fields)
+                    gaps_resolved += 1
                 except Exception as e:
                     logger.warning(f"Error processing gap '{gap_topic}': {e}")
 
         self.last_gap_batch_run = datetime.now(timezone.utc)
-        return {"status": "success", "gaps_processed": len(gaps), "urls_ingested": resolved_count}
+        return {
+            "status": "success",
+            "gaps_processed": gaps_resolved,
+            "gaps_matched": len(gaps),
+            "urls_ingested": resolved_count
+        }
 
     def execute_opportunity_discovery_job(self, max_dispatched: int = 3) -> Dict[str, Any]:
         """Job 4: Autonomous Research Opportunity Discovery.

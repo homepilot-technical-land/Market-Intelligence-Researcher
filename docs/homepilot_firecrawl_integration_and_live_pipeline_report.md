@@ -1,9 +1,9 @@
 # HomePilot Market Intelligence Engine: Live Firecrawl API Integration & Technical Report
 
 **Document Reference:** `docs/homepilot_firecrawl_integration_and_live_pipeline_report.md`  
-**Pipeline Components:** Firecrawl v1 API + Python Extraction Engine + MongoDB Hub-and-Spoke + PostHog Telemetry + Budget Governor  
-**Status:** Live & Tested (41/41 Green Tests)  
-**Date:** November 2026  
+**Pipeline Components:** Firecrawl v2 API (migrated from v1 on Dec 10, 2026) + Python Extraction Engine + MongoDB Hub-and-Spoke + PostHog Telemetry + Budget Governor  
+**Status:** Migrated to Firecrawl v2 — See `docs/homepilot_firecrawl_v1_to_v2_migration_and_utilization_guide.md` for full v2 architecture & migration details  
+**Date:** November 2026 (Updated December 10, 2026 for Firecrawl v2)  
 
 ---
 

@@ -13,6 +13,8 @@ services:
         sync: false
       - key: XAI_API_KEY
         sync: false
+      - key: EXA_API_KEY
+        sync: false
       - key: REDIS_URL
         fromService:
           type: redis
@@ -52,8 +54,12 @@ services:
         sync: false
       - key: FIRECRAWL_API_KEY
         sync: false
+      - key: EXA_API_KEY
+        sync: false
       - key: MONGODB_URI
         sync: false
+      - key: MONGODB_DB_NAME
+        value: marketintelligenceresearch
 
   # 5. Autonomous Market Intelligence Scheduler Daemon (24/7 Cloud Background Worker)
   - type: worker
@@ -68,8 +74,12 @@ services:
         sync: false
       - key: XAI_API_KEY
         sync: false
+      - key: EXA_API_KEY
+        sync: false
       - key: MONGODB_URI
         sync: false
+      - key: MONGODB_DB_NAME
+        value: marketintelligenceresearch
       - key: REDIS_URL
         fromService:
           type: redis

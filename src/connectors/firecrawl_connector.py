@@ -1,8 +1,11 @@
 import os
 import re
+import math
+import time
 import hashlib
 import logging
 from typing import Dict, Any, List, Optional, Tuple
+from urllib.parse import urlparse
 import httpx
 from dotenv import load_dotenv
 
@@ -10,15 +13,27 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
+
 class FirecrawlConnector:
-    """Interface to Firecrawl API supporting Map, Crawl, Scrape, Search, and Interact actions.
-    
-    Adheres strictly to:
-    - Search-then-scrape two-step pattern (https://docs.firecrawl.dev/features/search#search-then-scrape-two-step-pattern)
-    - Clean markdown extraction and boilerplate filtering (https://docs.firecrawl.dev/features/scrape)
-    - Interactive browser actions (https://docs.firecrawl.dev/features/interact)
-    - Strict monthly budget governance (€14 / 5,000 pages, 1 credit/page in markdown mode)
+    """Interface to Firecrawl v2 API supporting Scrape, Batch Scrape, Map, Search, Change Tracking, and Account Usage.
+
+    Adheres strictly to Firecrawl v2 contracts (https://docs.firecrawl.dev/migrate-to-v2):
+    - Base endpoints: /v2/scrape, /v2/batch/scrape, /v2/map, /v2/search, /v2/team/credit-usage
+    - Search-then-scrape two-step pattern with free v2 Search Highlights and server-side domain exclusions
+    - Clean markdown extraction, cadence-aware maxAge freshness, and PDF maxPages credit safeguards
+    - Strict monthly budget governance (€14 Hobby / 5,000 credits or €91 Standard / 100,000 credits)
     """
+
+    API_VERSION = "v2"
+    DEFAULT_PDF_MAX_PAGES = 15
+
+    # Platforms strictly excluded from Firecrawl scraping:
+    # - Instagram, TikTok, LinkedIn, X/Twitter are also provider-routed in v2 (2-50 credits/request)
+    # - X / Twitter is strictly handled natively by xAI API (Grok)
+    STRICT_EXCLUDED_DOMAINS = [
+        "instagram.com", "tiktok.com", "twitter.com", "x.com", "t.co",
+        "pinterest.com", "linkedin.com"
+    ]
 
     def __init__(
         self,
@@ -30,7 +45,11 @@ class FirecrawlConnector:
             self.api_key = os.getenv("FIRECRAWL_API_KEY", "")
         else:
             self.api_key = api_key
-        self.base_url = (base_url or os.getenv("FIRECRAWL_API_URL", "https://api.firecrawl.dev")).rstrip("/")
+        raw_base = (base_url or os.getenv("FIRECRAWL_API_URL", "https://api.firecrawl.dev")).rstrip("/")
+        # Guard against legacy /v1 or trailing /v2 in FIRECRAWL_API_URL env var
+        if raw_base.endswith("/v1") or raw_base.endswith("/v2"):
+            raw_base = raw_base[:-3]
+        self.base_url = raw_base
         self.budget_tracker = budget_tracker
         self.client = httpx.Client(timeout=45.0)
 
@@ -48,13 +67,46 @@ class FirecrawlConnector:
             "Content-Type": "application/json"
         }
 
+    @staticmethod
+    def _is_pdf_url(url: str) -> bool:
+        try:
+            path = (urlparse(url).path or "").lower()
+            return path.endswith(".pdf")
+        except Exception:
+            return url.lower().split("?")[0].endswith(".pdf")
+
+    @classmethod
+    def _build_default_pdf_parsers(cls, max_pages: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Builds a budget-safe v2 PDF parser config with pageMarkers enabled (+0 extra credits)."""
+        return [{
+            "type": "pdf",
+            "mode": "auto",
+            "maxPages": max_pages or cls.DEFAULT_PDF_MAX_PAGES,
+            "pageMarkers": True
+        }]
+
+    @staticmethod
+    def _estimate_format_surcharge(formats: List[Any]) -> int:
+        """Estimates additional per-page credits for LLM-backed v2 formats (+4 credits each)."""
+        surcharge = 0
+        for fmt in formats:
+            if isinstance(fmt, dict):
+                f_type = fmt.get("type", "")
+                if f_type in ("json", "question", "query", "highlights", "audio", "video"):
+                    surcharge += 4
+                elif f_type == "changeTracking" and "json" in (fmt.get("modes") or []):
+                    surcharge += 4
+            elif isinstance(fmt, str) and fmt in ("json", "audio", "video"):
+                surcharge += 4
+        return surcharge
+
     # =========================================================================
-    # 1. Scrape Endpoint (/v1/scrape) with Interact Actions
+    # 1. Scrape Endpoint (/v2/scrape) with Freshness, Parsers & Change Tracking
     # =========================================================================
     def scrape_url(
         self,
         url: str,
-        formats: Optional[List[str]] = None,
+        formats: Optional[List[Any]] = None,
         only_main_content: bool = True,
         remove_base64_images: bool = True,
         exclude_tags: Optional[List[str]] = None,
@@ -63,12 +115,33 @@ class FirecrawlConnector:
         actions: Optional[List[Dict[str, Any]]] = None,
         mobile: bool = False,
         skip_tls_verification: bool = False,
-        timeout: Optional[int] = None
+        timeout: Optional[int] = None,
+        max_age: Optional[int] = None,
+        parsers: Optional[List[Any]] = None,
+        location: Optional[Dict[str, Any]] = None,
+        change_tracking: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """Scrapes clean markdown and metadata for a specific URL with optional browser interactions."""
+        """Scrapes clean markdown and metadata via Firecrawl /v2/scrape.
+
+        Notes on v2 behavior:
+        - Default maxAge on Firecrawl v2 is 2 days (172800000 ms). Pass max_age=0 for
+          live change-monitoring runs so cached copies do not mask updates.
+        - Passing change_tracking (e.g. {"modes": ["git-diff"], "tag": "daily"}) adds
+          zero extra credits for basic/git-diff modes and automatically bypasses cache.
+        - PDF URLs automatically receive a maxPages cap unless parsers is explicitly passed.
+        """
+        effective_formats: List[Any] = list(formats) if formats is not None else ["markdown"]
+        if change_tracking is not None:
+            if "markdown" not in effective_formats:
+                effective_formats.insert(0, "markdown")
+            ct_obj = {"type": "changeTracking", **change_tracking}
+            effective_formats.append(ct_obj)
+
+        estimated_credits = 1 + self._estimate_format_surcharge(effective_formats)
+
         # Enforce budget governance before consuming credits
         if self.budget_tracker:
-            allowed, msg = self.budget_tracker.can_consume_firecrawl(credits=1)
+            allowed, msg = self.budget_tracker.can_consume_firecrawl(credits=estimated_credits)
             if not allowed:
                 logger.error(f"Firecrawl scrape blocked by budget governor: {msg}")
                 return {
@@ -99,11 +172,11 @@ class FirecrawlConnector:
                 headers = self._get_headers()
                 payload: Dict[str, Any] = {
                     "url": url,
-                    "formats": formats or ["markdown"],
+                    "formats": effective_formats,
                     "onlyMainContent": only_main_content,
                     "removeBase64Images": remove_base64_images
                 }
-                
+
                 # Exclude noisy banners, cookie dialogs, and navigation by default
                 default_exclusions = [
                     "nav", "footer", ".cookie-notice", ".cookie-banner",
@@ -123,28 +196,60 @@ class FirecrawlConnector:
                     payload["skipTlsVerification"] = skip_tls_verification
                 if timeout:
                     payload["timeout"] = timeout
+                if max_age is not None:
+                    payload["maxAge"] = max_age
+                if location:
+                    payload["location"] = location
 
-                response = self.client.post(f"{self.base_url}/v1/scrape", json=payload, headers=headers)
+                # Protect monthly quota from unbounded multi-page PDF parsing (1 credit/PDF page)
+                if parsers is not None:
+                    payload["parsers"] = parsers
+                elif self._is_pdf_url(url):
+                    payload["parsers"] = self._build_default_pdf_parsers()
+
+                response = self.client.post(f"{self.base_url}/v2/scrape", json=payload, headers=headers)
                 response.raise_for_status()
                 data = response.json()
-                
+
                 page_data = data.get("data", {})
                 metadata = page_data.get("metadata", {})
                 markdown_content = page_data.get("markdown", "")
 
-                # Record successful consumption (1 credit per markdown scrape)
-                if self.budget_tracker:
-                    self.budget_tracker.record_firecrawl_consumption(credits=1, endpoint="scrape", source_id=url)
+                # Calculate billed credits accurately (PDFs charge 1 credit/page; provider URLs report creditsCost)
+                provider_cost = (metadata.get("provider") or {}).get("creditsCost")
+                num_pages = metadata.get("numPages")
+                if isinstance(provider_cost, (int, float)) and provider_cost > 0:
+                    credits_used = int(provider_cost) + self._estimate_format_surcharge(effective_formats)
+                elif isinstance(num_pages, int) and num_pages > 1:
+                    credits_used = num_pages + self._estimate_format_surcharge(effective_formats)
+                else:
+                    credits_used = estimated_credits
 
-                return {
+                if self.budget_tracker:
+                    self.budget_tracker.record_firecrawl_consumption(
+                        credits=credits_used, endpoint="scrape", source_id=url
+                    )
+
+                result: Dict[str, Any] = {
                     "url": url,
                     "title": metadata.get("title", ""),
                     "description": metadata.get("description", ""),
                     "markdown": markdown_content,
                     "metadata": metadata,
                     "status": metadata.get("statusCode", 200),
-                    "success": data.get("success", True)
+                    "success": data.get("success", True),
+                    "cache_state": metadata.get("cacheState"),
+                    "credits_used": credits_used
                 }
+                if "summary" in page_data:
+                    result["summary"] = page_data["summary"]
+                if "links" in page_data:
+                    result["links"] = page_data["links"]
+                if "json" in page_data:
+                    result["json"] = page_data["json"]
+                if "changeTracking" in page_data:
+                    result["change_tracking"] = page_data["changeTracking"]
+                return result
             except Exception as e:
                 err_msg = str(e)
                 status_code = 502
@@ -155,7 +260,7 @@ class FirecrawlConnector:
                         err_msg = err_json.get("error", err_msg)
                     except Exception:
                         pass
-                logger.error(f"Firecrawl Scrape failed for {url} ({status_code}): {err_msg}")
+                logger.error(f"Firecrawl v2 Scrape failed for {url} ({status_code}): {err_msg}")
                 return {
                     "url": url,
                     "title": f"Failed to Scrape: {url}",
@@ -168,7 +273,7 @@ class FirecrawlConnector:
                 }
 
         # Fallback simulation for offline testing / development
-        logger.info(f"Simulating Firecrawl scrape for URL: {url}")
+        logger.info(f"Simulating Firecrawl v2 scrape for URL: {url}")
         slug = url.rstrip("/").split("/")[-1].replace("-", " ").title()
         simulated_title = f"Guidance on {slug if slug else 'Irish Housing Market'}"
         simulated_markdown = f"""# {simulated_title}
@@ -196,7 +301,7 @@ For full details contact the relevant authority."""
         }
 
     # =========================================================================
-    # 1b. Batch Scrape Endpoint (/v1/batch/scrape) & Content Hashing
+    # 1b. Batch Scrape Endpoint (/v2/batch/scrape) & Content Hashing
     # =========================================================================
     @staticmethod
     def compute_content_hash(text: str) -> str:
@@ -213,17 +318,48 @@ For full details contact the relevant authority."""
             return False
         return FirecrawlConnector.compute_content_hash(new_markdown) == previous_hash
 
+    def _normalize_batch_items(self, raw_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        results = []
+        for item in raw_items:
+            metadata = item.get("metadata", {}) or {}
+            md = item.get("markdown", "")
+            resolved_url = (
+                item.get("url")
+                or metadata.get("sourceURL")
+                or metadata.get("url")
+                or ""
+            )
+            results.append({
+                "url": resolved_url,
+                "title": metadata.get("title", ""),
+                "markdown": md,
+                "content_hash": self.compute_content_hash(md),
+                "metadata": metadata,
+                "status": metadata.get("statusCode", 200),
+                "success": True
+            })
+        return results
+
     def batch_scrape_urls(
         self,
         urls: List[str],
-        formats: Optional[List[str]] = None,
+        formats: Optional[List[Any]] = None,
         only_main_content: bool = True,
-        remove_base64_images: bool = True
+        remove_base64_images: bool = True,
+        max_age: Optional[int] = None,
+        ignore_invalid_urls: bool = True,
+        parsers: Optional[List[Any]] = None,
+        max_concurrency: Optional[int] = None,
+        poll_interval: float = 2.0,
+        poll_timeout: float = 120.0
     ) -> List[Dict[str, Any]]:
-        """Asynchronously batches multiple URLs to the Firecrawl /v1/batch/scrape endpoint.
-        
-        Submits a batch of 25-50 URLs in a single payload, polling for completion or falling
-        back to deterministic multi-page extraction.
+        """Asynchronously batches multiple URLs via Firecrawl /v2/batch/scrape and polls to completion.
+
+        v2 safeguards:
+        - Passes ignoreInvalidURLs=True so one bad URL does not reject the whole batch with HTTP 400.
+        - Polls GET /v2/batch/scrape/{id} and follows `next` pagination until terminal status.
+        - Never falls back to sequential scrape_url() once a remote batch job ID has been created
+          (preventing double credit consumption).
         """
         valid_urls = [u for u in urls if self.is_permitted_url(u)]
         if not valid_urls:
@@ -236,147 +372,333 @@ For full details contact the relevant authority."""
                 return [{"url": u, "error": msg, "success": False} for u in valid_urls]
 
         if self.is_configured():
+            job_id: Optional[str] = None
             try:
                 headers = self._get_headers()
-                payload = {
+                payload: Dict[str, Any] = {
                     "urls": valid_urls,
                     "formats": formats or ["markdown"],
                     "onlyMainContent": only_main_content,
-                    "removeBase64Images": remove_base64_images
+                    "removeBase64Images": remove_base64_images,
+                    "ignoreInvalidURLs": ignore_invalid_urls
                 }
-                # Submit batch job
-                response = self.client.post(f"{self.base_url}/v1/batch/scrape", json=payload, headers=headers)
-                if response.status_code in (200, 201):
-                    batch_data = response.json()
-                    # If synchronous response with data list
-                    if "data" in batch_data and isinstance(batch_data["data"], list):
-                        results = []
-                        for item in batch_data["data"]:
-                            md = item.get("markdown", "")
-                            results.append({
-                                "url": item.get("url", ""),
-                                "title": item.get("metadata", {}).get("title", ""),
-                                "markdown": md,
-                                "content_hash": self.compute_content_hash(md),
-                                "status": item.get("metadata", {}).get("statusCode", 200),
-                                "success": True
-                            })
-                        if self.budget_tracker:
-                            self.budget_tracker.record_firecrawl_consumption(
-                                credits=len(results), endpoint="batch_scrape", source_id="batch"
-                            )
-                        return results
-            except Exception as e:
-                logger.warning(f"Batch scrape endpoint call failed: {e}. Falling back to sequential scrape.")
+                if max_age is not None:
+                    payload["maxAge"] = max_age
+                if max_concurrency is not None:
+                    payload["maxConcurrency"] = max_concurrency
+                if parsers is not None:
+                    payload["parsers"] = parsers
+                elif any(self._is_pdf_url(u) for u in valid_urls):
+                    payload["parsers"] = self._build_default_pdf_parsers()
 
-        # Sequential/simulated fallback for testing and development
+                response = self.client.post(f"{self.base_url}/v2/batch/scrape", json=payload, headers=headers)
+                response.raise_for_status()
+                batch_data = response.json()
+
+                # Direct data payload (e.g. synchronous mock)
+                if "data" in batch_data and isinstance(batch_data["data"], list):
+                    results = self._normalize_batch_items(batch_data["data"])
+                    credits_used = int(batch_data.get("creditsUsed") or len(results))
+                    if self.budget_tracker and credits_used > 0:
+                        self.budget_tracker.record_firecrawl_consumption(
+                            credits=credits_used, endpoint="batch_scrape", source_id="batch"
+                        )
+                    return results
+
+                # Standard Firecrawl v2 async batch job: poll GET /v2/batch/scrape/{id}
+                job_id = batch_data.get("id")
+                if job_id:
+                    status_url = batch_data.get("url") or f"{self.base_url}/v2/batch/scrape/{job_id}"
+                    deadline = time.monotonic() + poll_timeout
+                    status_payload: Dict[str, Any] = {}
+
+                    while True:
+                        poll_resp = self.client.get(status_url, headers=headers)
+                        poll_resp.raise_for_status()
+                        status_payload = poll_resp.json()
+                        job_status = status_payload.get("status", "")
+                        if job_status in ("completed", "failed", "cancelled"):
+                            break
+                        if time.monotonic() >= deadline:
+                            logger.warning(f"Firecrawl v2 batch scrape {job_id} timed out after {poll_timeout}s.")
+                            break
+                        time.sleep(poll_interval)
+
+                    raw_items: List[Dict[str, Any]] = list(status_payload.get("data") or [])
+                    next_url = status_payload.get("next")
+                    # Follow `next` pagination only while a page returns new documents
+                    while next_url and raw_items:
+                        page_resp = self.client.get(next_url, headers=headers)
+                        page_resp.raise_for_status()
+                        page_payload = page_resp.json()
+                        page_items = page_payload.get("data") or []
+                        if not page_items:
+                            break
+                        raw_items.extend(page_items)
+                        next_url = page_payload.get("next")
+
+                    results = self._normalize_batch_items(raw_items)
+                    credits_used = int(status_payload.get("creditsUsed") or len(results))
+                    if self.budget_tracker and credits_used > 0:
+                        self.budget_tracker.record_firecrawl_consumption(
+                            credits=credits_used, endpoint="batch_scrape", source_id=f"batch:{job_id}"
+                        )
+                    return results
+            except Exception as e:
+                if job_id:
+                    # Do NOT fall back to sequential scrape_url() once Firecrawl accepted the job
+                    logger.error(f"Firecrawl v2 batch scrape job {job_id} polling failed: {e}")
+                    return [{"url": u, "error": str(e), "success": False} for u in valid_urls]
+                logger.warning(f"Firecrawl v2 batch scrape submission failed: {e}. Falling back to sequential scrape.")
+
+        # Sequential/simulated fallback for offline testing or pre-submission errors
         results = []
         for u in valid_urls:
             res = self.scrape_url(
                 url=u,
                 formats=formats,
                 only_main_content=only_main_content,
-                remove_base64_images=remove_base64_images
+                remove_base64_images=remove_base64_images,
+                max_age=max_age,
+                parsers=parsers
             )
             res["content_hash"] = self.compute_content_hash(res.get("markdown", ""))
             results.append(res)
         return results
 
     # =========================================================================
-    # 2. Map Endpoint (/v1/map)
+    # 2. Map Endpoint (/v2/map) — Rich Objects + Relevance Search
     # =========================================================================
-    def map_urls(self, url: str, limit: int = 100) -> List[str]:
-        """Maps a target domain using Firecrawl Map endpoint or deterministic fallback."""
+    def map_urls_rich(
+        self,
+        url: str,
+        limit: int = 100,
+        search: Optional[str] = None,
+        sitemap: str = "include",
+        ignore_cache: bool = False
+    ) -> List[Dict[str, str]]:
+        """Maps a target domain using Firecrawl /v2/map, returning rich {url, title, description} objects.
+
+        Costs 1 credit per call regardless of `limit`. Supports v2 relevance-ordered `search`.
+        """
         if self.is_configured():
+            if self.budget_tracker:
+                allowed, msg = self.budget_tracker.can_consume_firecrawl(credits=1)
+                if not allowed:
+                    logger.error(f"Firecrawl map blocked by budget governor: {msg}")
+                    return []
+
             try:
-                from urllib.parse import urlparse
                 parsed = urlparse(url)
                 origin_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else url
 
                 headers = self._get_headers()
-                payload = {"url": origin_url, "limit": limit}
-                response = self.client.post(f"{self.base_url}/v1/map", json=payload, headers=headers)
+                payload: Dict[str, Any] = {
+                    "url": origin_url,
+                    "limit": limit,
+                    "sitemap": sitemap,
+                    "ignoreQueryParameters": True
+                }
+                if search:
+                    payload["search"] = search
+                if ignore_cache:
+                    payload["ignoreCache"] = True
+
+                response = self.client.post(f"{self.base_url}/v2/map", json=payload, headers=headers)
                 response.raise_for_status()
                 data = response.json()
-                links = data.get("links", [])
-                if links:
-                    return links
+                raw_links = data.get("links", [])
+
+                if self.budget_tracker:
+                    self.budget_tracker.record_firecrawl_consumption(
+                        credits=1, endpoint="map", source_id=origin_url
+                    )
+
+                normalized: List[Dict[str, str]] = []
+                for item in raw_links:
+                    if isinstance(item, dict) and item.get("url"):
+                        normalized.append({
+                            "url": item["url"],
+                            "title": item.get("title", "") or "",
+                            "description": item.get("description", "") or ""
+                        })
+                    elif isinstance(item, str) and item:
+                        normalized.append({"url": item, "title": "", "description": ""})
+
+                if normalized:
+                    return normalized
             except Exception as e:
-                logger.error(f"Firecrawl Map failed for {url}: {e}. Falling back to simulation.")
+                logger.error(f"Firecrawl v2 Map failed for {url}: {e}. Falling back to simulation.")
 
         # Fallback simulation
-        logger.info(f"Simulating Firecrawl map for domain: {url}")
+        logger.info(f"Simulating Firecrawl v2 map for domain: {url}")
         base = url.rstrip("/")
         return [
-            f"{base}/",
-            f"{base}/buying-a-home/guides",
-            f"{base}/buying-a-home/mortgages",
-            f"{base}/consumer-credit/financial-difficulty",
-            f"{base}/careers/vacancies",
-            f"{base}/privacy-policy",
-            f"{base}/cookie-notice"
+            {"url": f"{base}/", "title": "Homepage", "description": "Root portal page"},
+            {"url": f"{base}/buying-a-home/guides", "title": "Buying a Home Guides", "description": "Official homebuyer guidance"},
+            {"url": f"{base}/buying-a-home/mortgages", "title": "Mortgages & Borrowing", "description": "Mortgage rules and rates"},
+            {"url": f"{base}/consumer-credit/financial-difficulty", "title": "Financial Difficulty Support", "description": "Consumer credit guidance"},
+            {"url": f"{base}/careers/vacancies", "title": "Careers", "description": "Job vacancies"},
+            {"url": f"{base}/privacy-policy", "title": "Privacy Policy", "description": "Privacy notice"},
+            {"url": f"{base}/cookie-notice", "title": "Cookie Notice", "description": "Cookie policy"}
         ]
 
+    def map_urls(
+        self,
+        url: str,
+        limit: int = 100,
+        search: Optional[str] = None,
+        sitemap: str = "include"
+    ) -> List[str]:
+        """Maps a target domain using Firecrawl /v2/map and returns normalized URL strings."""
+        return [item["url"] for item in self.map_urls_rich(url=url, limit=limit, search=search, sitemap=sitemap)]
+
     # =========================================================================
-    # 3. Search Endpoint (/v1/search)
+    # 3. Search Endpoint (/v2/search) — Highlights, Sources, TBS & Domain Filters
     # =========================================================================
+    def _default_search_exclusions(self, query: str) -> List[str]:
+        """Returns excluded domains while allowing explicit `site:<domain>` queries when requested."""
+        q_lower = query.lower()
+        return [d for d in self.STRICT_EXCLUDED_DOMAINS if f"site:{d}" not in q_lower]
+
     def search(
         self,
         query: str,
         limit: int = 5,
         lang: str = "en",
         country: Optional[str] = None,
+        location: Optional[str] = None,
+        sources: Optional[List[str]] = None,
+        categories: Optional[List[str]] = None,
+        tbs: Optional[str] = None,
+        include_domains: Optional[List[str]] = None,
+        exclude_domains: Optional[List[str]] = None,
+        ignore_invalid_urls: bool = True,
+        highlights: bool = True,
         scrape_options: Optional[Dict[str, Any]] = None
     ) -> List[Dict[str, Any]]:
-        """Queries the web via Firecrawl Search endpoint.
-        
-        Supports optional immediate scraping via scrape_options or returns candidate metadata.
+        """Queries the web via Firecrawl /v2/search.
+
+        v2 upgrades:
+        - Reads grouped `data.web` and `data.news` results (with free Search Highlights by default).
+        - Drops removed v1 `lang` parameter; uses `country` (default "IE") and `location` ("Ireland").
+        - Applies server-side `excludeDomains` to avoid provider-routed social URLs unless overridden.
+        - Tracks search credits (2 credits per 10 results, rounded up).
         """
+        _ = lang  # Retained in signature for backward compatibility; not accepted by v2 /search
+        effective_sources = sources or ["web"]
+        estimated_results = max(1, limit * len(effective_sources))
+        search_credits = 2 * math.ceil(estimated_results / 10)
+
         if self.is_configured():
+            if self.budget_tracker:
+                allowed, msg = self.budget_tracker.can_consume_firecrawl(credits=search_credits)
+                if not allowed:
+                    logger.error(f"Firecrawl search blocked by budget governor: {msg}")
+                    return []
+
             try:
                 headers = self._get_headers()
+                effective_country = country or "IE"
                 payload: Dict[str, Any] = {
                     "query": query,
                     "limit": limit,
-                    "lang": lang
+                    "sources": effective_sources,
+                    "country": effective_country,
+                    "ignoreInvalidURLs": ignore_invalid_urls
                 }
-                if country:
-                    payload["country"] = country
+                if location is not None:
+                    payload["location"] = location
+                elif effective_country == "IE":
+                    payload["location"] = "Ireland"
+
+                if not highlights:
+                    payload["highlights"] = False
+                if categories:
+                    payload["categories"] = categories
+                if tbs:
+                    payload["tbs"] = tbs
+
+                # includeDomains and excludeDomains are mutually exclusive in Firecrawl v2
+                if include_domains:
+                    payload["includeDomains"] = include_domains
+                elif exclude_domains is not None:
+                    if exclude_domains:
+                        payload["excludeDomains"] = exclude_domains
+                else:
+                    auto_exclusions = self._default_search_exclusions(query)
+                    if auto_exclusions:
+                        payload["excludeDomains"] = auto_exclusions
+
                 if scrape_options:
                     payload["scrapeOptions"] = scrape_options
 
-                response = self.client.post(f"{self.base_url}/v1/search", json=payload, headers=headers)
+                response = self.client.post(f"{self.base_url}/v2/search", json=payload, headers=headers)
                 response.raise_for_status()
                 data = response.json()
-                
-                results = []
-                for item in data.get("data", []):
-                    results.append({
-                        "url": item.get("url", ""),
-                        "title": item.get("title", ""),
-                        "description": item.get("description", ""),
-                        "markdown": item.get("markdown", "")
-                    })
+
+                if self.budget_tracker:
+                    self.budget_tracker.record_firecrawl_consumption(
+                        credits=search_credits, endpoint="search", source_id=query[:80]
+                    )
+
+                raw_data = data.get("data", {})
+                results: List[Dict[str, Any]] = []
+
+                if isinstance(raw_data, dict):
+                    for item in raw_data.get("web", []) or []:
+                        results.append({
+                            "source": "web",
+                            "url": item.get("url", ""),
+                            "title": item.get("title", ""),
+                            "description": item.get("description", ""),
+                            "markdown": item.get("markdown", ""),
+                            "position": item.get("position")
+                        })
+                    for item in raw_data.get("news", []) or []:
+                        results.append({
+                            "source": "news",
+                            "url": item.get("url", ""),
+                            "title": item.get("title", ""),
+                            "description": item.get("snippet", item.get("description", "")),
+                            "date": item.get("date", ""),
+                            "markdown": item.get("markdown", ""),
+                            "position": item.get("position")
+                        })
+                elif isinstance(raw_data, list):
+                    # Defensive handling for legacy/mocked list payloads
+                    for item in raw_data:
+                        results.append({
+                            "source": "web",
+                            "url": item.get("url", ""),
+                            "title": item.get("title", ""),
+                            "description": item.get("description", ""),
+                            "markdown": item.get("markdown", "")
+                        })
+
                 return results
             except Exception as e:
-                logger.error(f"Firecrawl Search failed for query '{query}': {e}. Falling back to simulation.")
+                logger.error(f"Firecrawl v2 Search failed for query '{query}': {e}. Falling back to simulation.")
 
         # Fallback simulation for offline testing
-        logger.info(f"Simulating Firecrawl search for query: '{query}'")
+        logger.info(f"Simulating Firecrawl v2 search for query: '{query}'")
         return [
             {
+                "source": "web",
                 "url": "https://www.revenue.ie/en/property/help-to-buy-incentive/index.aspx",
                 "title": "Help to Buy (HTB) Scheme - Revenue Irish Tax & Customs",
                 "description": "Tax relief scheme for first-time buyers purchasing or building a new home.",
                 "markdown": ""
             },
             {
+                "source": "web",
                 "url": "https://www.firsthomescheme.ie/about/price-caps/",
                 "title": "First Home Scheme Price Ceilings by County",
                 "description": "Price caps and equity thresholds for local authority boundaries across Ireland.",
                 "markdown": ""
             },
             {
+                "source": "web",
                 "url": "https://www.ccpc.ie/consumers/money/buying-a-home/",
                 "title": "CCPC Guide to Buying a Home & Applying for a Mortgage",
                 "description": "Independent step-by-step guidance on costs, fees, and mortgage eligibility.",
@@ -385,52 +707,54 @@ For full details contact the relevant authority."""
         ]
 
     # =========================================================================
-    # 4. Search-then-Scrape Two-Step Pattern
+    # 4. Account & Observability Endpoints (/v2/team/credit-usage, /queue-status)
     # =========================================================================
-    def search_then_scrape(
-        self,
-        query: str,
-        search_limit: int = 10,
-        scrape_limit: int = 3,
-        keyword_filters: Optional[List[str]] = None,
-        actions: Optional[List[Dict[str, Any]]] = None
-    ) -> List[Dict[str, Any]]:
-        """Implements the documented Search-Then-Scrape Two-Step Pattern.
-        
-        Step 1: Executes lightweight search to collect candidate URLs and snippets.
-        Step 2: Applies heuristic relevancy filtering without burning scraping credits.
-        Step 3: Dispatches selective full markdown scraping ONLY to the top relevant URLs.
-        """
-        logger.info(f"Executing search-then-scrape for query: '{query}' (Search Limit: {search_limit}, Scrape Limit: {scrape_limit})")
-        
-        # Step 1: Lightweight Candidate Search (No heavy markdown parsing)
-        candidates = self.search(query=query, limit=search_limit)
-        if not candidates:
-            return []
+    def get_credit_usage(self) -> Optional[Dict[str, Any]]:
+        """Fetches live Firecrawl v2 team credit usage (camelCase response fields)."""
+        if not self.is_configured():
+            return None
+        try:
+            response = self.client.get(f"{self.base_url}/v2/team/credit-usage", headers=self._get_headers())
+            response.raise_for_status()
+            payload = response.json()
+            data = payload.get("data", {}) or {}
+            return {
+                "success": payload.get("success", True),
+                "remaining_credits": data.get("remainingCredits"),
+                "plan_credits": data.get("planCredits"),
+                "billing_period_start": data.get("billingPeriodStart"),
+                "billing_period_end": data.get("billingPeriodEnd")
+            }
+        except Exception as e:
+            logger.error(f"Firecrawl v2 credit-usage check failed: {e}")
+            return {"success": False, "error": str(e)}
+
+    def get_queue_status(self) -> Optional[Dict[str, Any]]:
+        """Fetches live Firecrawl v2 concurrent browser queue availability."""
+        if not self.is_configured():
+            return None
+        try:
+            response = self.client.get(f"{self.base_url}/v2/team/queue-status", headers=self._get_headers())
+            response.raise_for_status()
+            return response.json()
+        except Exception as e:
+            logger.error(f"Firecrawl v2 queue-status check failed: {e}")
+            return {"success": False, "error": str(e)}
 
     # =========================================================================
-    # 4. Domain & Target Scoping Policy
+    # 5. Domain & Target Scoping Policy
     # =========================================================================
-    # Platforms strictly excluded from Firecrawl:
-    # - Instagram & TikTok: short-form visual media/irrelevant for structured property intelligence
-    # - X / Twitter: strictly handled by xAI API (Grok) directly, not via Firecrawl scraping
-    STRICT_EXCLUDED_DOMAINS = [
-        "instagram.com", "tiktok.com", "twitter.com", "x.com", "t.co",
-        "pinterest.com", "linkedin.com"
-    ]
-
     def is_permitted_url(self, url: str, title: str = "", description: str = "") -> bool:
         """Enforces domain routing policy and SSRF (Server-Side Request Forgery) protection:
         1. Validates scheme and blocks localhost, loopback, cloud metadata, and RFC 1918 private IPs.
-        2. Strictly excludes Instagram, TikTok, and X/Twitter (X is handled natively by xAI API).
-        3. Allows Irish housing & institutional links (the 35 registered seed sources + related Irish pages).
+        2. Strictly excludes Instagram, TikTok, LinkedIn, Pinterest, and X/Twitter (X is handled natively by xAI API).
+        3. Allows Irish housing & institutional links (registered seed sources + related Irish pages).
         4. Allows Facebook ONLY for public communities, groups, and discussion hubs relating to HomePilot / Irish FTB.
         """
         if not url:
             return False
 
         try:
-            from urllib.parse import urlparse
             import ipaddress
             parsed = urlparse(url)
             if parsed.scheme not in ("http", "https"):
@@ -462,8 +786,8 @@ For full details contact the relevant authority."""
             return False
 
         low_url = url.lower()
-        
-        # Rule 1: Exclude Instagram, TikTok, X/Twitter, and other general networks
+
+        # Rule 1: Exclude Instagram, TikTok, X/Twitter, LinkedIn, and Pinterest
         if any(domain in low_url for domain in self.STRICT_EXCLUDED_DOMAINS):
             return False
 
@@ -476,14 +800,13 @@ For full details contact the relevant authority."""
                 "housing", "property", "homepilot", "new homes ireland",
                 "irish property", "dublin housing", "first home scheme"
             ])
-            # Permit only if it is a relevant community group discussion
             return is_group_or_community or has_ftb_context
 
         # Rule 3: Allow all institutional Irish housing links and related web sources
         return True
 
     # =========================================================================
-    # 5. Search-then-Scrape Two-Step Pattern
+    # 6. Search-then-Scrape Two-Step Pattern
     # =========================================================================
     def search_then_scrape(
         self,
@@ -491,19 +814,22 @@ For full details contact the relevant authority."""
         search_limit: int = 10,
         scrape_limit: int = 3,
         keyword_filters: Optional[List[str]] = None,
-        actions: Optional[List[Dict[str, Any]]] = None
+        actions: Optional[List[Dict[str, Any]]] = None,
+        sources: Optional[List[str]] = None,
+        tbs: Optional[str] = None,
+        max_age: Optional[int] = None
     ) -> List[Dict[str, Any]]:
-        """Implements the documented Search-Then-Scrape Two-Step Pattern.
-        
-        Step 1: Executes lightweight search to collect candidate URLs and snippets.
+        """Implements the documented Search-Then-Scrape Two-Step Pattern on Firecrawl v2.
+
+        Step 1: Executes lightweight /v2/search to collect candidate URLs and free Search Highlights.
         Step 2: Applies heuristic relevancy & domain policy filtering (allowing Facebook communities,
-                excluding Instagram/TikTok/X, and focusing on Irish housing links).
+                excluding Instagram/TikTok/X/LinkedIn, and focusing on Irish housing links).
         Step 3: Dispatches selective full markdown scraping ONLY to the top relevant URLs.
         """
-        logger.info(f"Executing search-then-scrape for query: '{query}' (Search Limit: {search_limit}, Scrape Limit: {scrape_limit})")
-        
-        # Step 1: Lightweight Candidate Search (No heavy markdown parsing)
-        candidates = self.search(query=query, limit=search_limit)
+        logger.info(f"Executing v2 search-then-scrape for query: '{query}' (Search Limit: {search_limit}, Scrape Limit: {scrape_limit})")
+
+        # Step 1: Lightweight Candidate Search (with v2 free Search Highlights)
+        candidates = self.search(query=query, limit=search_limit, sources=sources, tbs=tbs)
         if not candidates:
             return []
 
@@ -516,7 +842,6 @@ For full details contact the relevant authority."""
             item_title = item.get("title", "")
             item_desc = item.get("description", "")
 
-            # Check domain permission policy
             if not self.is_permitted_url(url=item_url, title=item_title, description=item_desc):
                 continue
 
@@ -525,10 +850,9 @@ For full details contact the relevant authority."""
             if relevance_match or not keyword_filters:
                 filtered_candidates.append(item)
 
-        # Truncate to scrape_limit
         selected_candidates = filtered_candidates[:scrape_limit]
 
-        # Step 3: Deep extraction with interactive actions
+        # Step 3: Deep extraction
         scraped_results = []
         for candidate in selected_candidates:
             target_url = candidate["url"]
@@ -537,7 +861,8 @@ For full details contact the relevant authority."""
                 formats=["markdown"],
                 only_main_content=True,
                 remove_base64_images=True,
-                actions=actions
+                actions=actions,
+                max_age=max_age
             )
             scraped_results.append({
                 "url": target_url,
@@ -556,7 +881,7 @@ For full details contact the relevant authority."""
     ) -> List[Dict[str, Any]]:
         """Dedicated search for Facebook communities and public discussion groups relating to HomePilot / Irish FTB."""
         search_query = f"site:facebook.com/groups/ {query}"
-        logger.info(f"Searching Facebook communities via Firecrawl: '{search_query}'")
+        logger.info(f"Searching Facebook communities via Firecrawl v2: '{search_query}'")
         return self.search_then_scrape(
             query=search_query,
             search_limit=limit * 2,
@@ -565,36 +890,50 @@ For full details contact the relevant authority."""
         )
 
     # =========================================================================
-    # 5. Interactive Actions Helpers (/features/interact)
+    # 7. Interactive Actions Helpers (v2 OpenAPI compliant)
     # =========================================================================
     @staticmethod
     def build_wait_action(milliseconds: int = 1500) -> Dict[str, Any]:
-        """Creates a wait action for dynamic client hydration."""
+        """Creates a v2 wait action for dynamic client hydration."""
         return {"type": "wait", "milliseconds": milliseconds}
 
     @staticmethod
-    def build_click_action(selector: str) -> Dict[str, Any]:
-        """Creates a click action (e.g. cookie consent banner dismissal)."""
-        return {"type": "click", "selector": selector}
+    def build_click_action(selector: str, all_matches: bool = False) -> Dict[str, Any]:
+        """Creates a v2 click action (e.g. cookie consent banner dismissal)."""
+        action: Dict[str, Any] = {"type": "click", "selector": selector}
+        if all_matches:
+            action["all"] = True
+        return action
 
     @staticmethod
-    def build_scroll_action(direction: str = "down", amount: int = 500) -> Dict[str, Any]:
-        """Creates a page scroll action to trigger lazy-loaded sections."""
-        return {"type": "scroll", "direction": direction, "amount": amount}
+    def build_scroll_action(direction: str = "down", selector: Optional[str] = None) -> Dict[str, Any]:
+        """Creates a v2 page or element scroll action (OpenAPI: direction + optional selector)."""
+        action: Dict[str, Any] = {"type": "scroll", "direction": direction}
+        if selector:
+            action["selector"] = selector
+        return action
 
     @staticmethod
-    def build_write_action(selector: str, text: str) -> Dict[str, Any]:
-        """Creates a text write action for input fields."""
-        return {"type": "write", "selector": selector, "text": text}
+    def build_write_action(text: str) -> Dict[str, Any]:
+        """Creates a v2 text write action into the currently focused element (pair with a preceding click)."""
+        return {"type": "write", "text": text}
+
+    @staticmethod
+    def build_click_and_write_actions(selector: str, text: str) -> List[Dict[str, Any]]:
+        """Convenience helper returning the v2 click-to-focus + write action pair."""
+        return [
+            {"type": "click", "selector": selector},
+            {"type": "write", "text": text}
+        ]
 
     # =========================================================================
-    # 6. Outbound Citation & Entity Extraction (For Synapse Mesh Feedback)
+    # 8. Outbound Citation & Entity Extraction (For Synapse Mesh Feedback)
     # =========================================================================
     @staticmethod
     def extract_outbound_entities(markdown: str, source_url: str = "") -> List[Dict[str, Any]]:
         """Parses scraped markdown content to discover outbound statutory citations,
         Irish government/municipal hyperlinks, PDF assets, and housing scheme entities.
-        
+
         Feeds directly into the MongoDB discovered_entities collection for Exa AI lateral expansion.
         """
         if not markdown:
@@ -631,12 +970,11 @@ For full details contact the relevant authority."""
         for match in re.finditer(link_pattern, markdown):
             anchor_text = match.group(1).strip()
             href = match.group(2).strip()
-            
-            # Check if domain matches target institutional domains, any of Ireland's 31 Local Authorities, or ends with .pdf
+
             from src.connectors.ireland_authorities import is_local_authority_url
             is_target_domain = any(domain in href.lower() for domain in target_domains) or href.lower().endswith(".pdf")
             is_council = is_local_authority_url(href)
-            
+
             if (is_target_domain or is_council) and href not in seen and href != source_url:
                 seen.add(href)
                 entities.append({

@@ -107,6 +107,8 @@ def main():
     # Phase 5 Command: run-daemon (Autonomous 24/7 Scheduling Supervisor)
     daemon_parser = subparsers.add_parser("run-daemon", help="Run the autonomous production scheduling daemon")
     daemon_parser.add_argument("--once", action="store_true", help="Execute one complete cycle and exit (for testing/verification)")
+    daemon_parser.add_argument("--max-sources", type=int, default=None, help="Maximum due sources to scour in --once mode (omit for all due)")
+    daemon_parser.add_argument("--require-db", action="store_true", help="Exit non-zero if MongoDB Atlas is not connected (prevents silent memory fallback)")
     daemon_parser.add_argument("--interval", type=int, default=3600, help="Loop interval in seconds")
 
     args = parser.parse_args()
@@ -234,12 +236,21 @@ def main():
         else:
             print(f"! MongoDB: OFFLINE (Operating with in-memory fallback - set MONGODB_URI in .env to connect live)")
 
-        # 2. Firecrawl API Status
+        # 2. Firecrawl v2 API Status & Live Credit Verification
         fc_configured = pipeline.connector.is_configured()
+        live_fc_usage = None
         if fc_configured:
-            print(f"✓ Firecrawl API: CONFIGURED (Key: {pipeline.connector.api_key[:8]}..., Endpoint: {pipeline.connector.base_url})")
+            print(f"✓ Firecrawl v2 API: CONFIGURED (Key: {pipeline.connector.api_key[:8]}..., Endpoint: {pipeline.connector.base_url}/v2)")
+            live_fc_usage = pipeline.connector.get_credit_usage()
+            if live_fc_usage and live_fc_usage.get("success"):
+                rem = live_fc_usage.get("remaining_credits")
+                plan = live_fc_usage.get("plan_credits")
+                period_end = live_fc_usage.get("billing_period_end")
+                print(f"  ↳ Live v2 Credit Balance: {rem} / {plan} remaining (Cycle ends: {period_end})")
+            elif live_fc_usage:
+                print(f"  ! Live v2 Credit Check Failed: {live_fc_usage.get('error')}")
         else:
-            print(f"! Firecrawl API: NOT CONFIGURED (Using simulation mode - set FIRECRAWL_API_KEY in .env)")
+            print(f"! Firecrawl v2 API: NOT CONFIGURED (Using simulation mode - set FIRECRAWL_API_KEY in .env)")
 
         # 3. xAI Grok API Status
         grok = GrokService()
@@ -251,6 +262,8 @@ def main():
 
         # 4. Budget Burn Status
         tracker = BudgetGovernanceTracker(repository=pipeline.repo, state_file="config/budget_burn_state.json")
+        if live_fc_usage and live_fc_usage.get("success"):
+            tracker.sync_with_firecrawl_usage(live_fc_usage)
         burn = tracker.get_current_burn()
         print(f"\n--- Monthly Budget & Quota Tracking ({burn.billing_month}) ---")
         print(f"Firecrawl Credits: {burn.firecrawl_credits_used} / {burn.firecrawl_credit_limit} used")
@@ -501,18 +514,22 @@ def main():
             print(f"\n[REJECTED]: Asset {rejected.asset_id} marked as '{rejected.review_status}'.")
 
     elif args.command == "run-daemon":
-        if not pipeline.repo.list_sources():
-            pipeline.load_sources_from_registry()
+        if args.require_db and not pipeline.repo._connected:
+            print("ERROR: --require-db was set, but MongoDB connection failed (memory fallback disallowed).", file=sys.stderr)
+            sys.exit(1)
+        added = pipeline.sync_missing_sources_from_registry()
+        if added:
+            print(f"Synced {added} newly added sources from registry into repository.")
         from src.scheduling.daemon import ProductionSchedulerDaemon
         daemon = ProductionSchedulerDaemon(repository=pipeline.repo, pipeline=pipeline)
         if args.once:
-            print("\nExecuting single complete operational daemon cycle...")
-            res = daemon.run_all_cycle_once()
+            print(f"\nExecuting single complete operational daemon cycle (max_sources={args.max_sources or 'all'}, mongodb_connected={pipeline.repo._connected})...")
+            res = daemon.run_all_cycle_once(max_sources=args.max_sources)
             print("\n=== Daemon Operational Cycle Result ===")
             print(json.dumps(res, indent=2))
         else:
             import asyncio
-            print(f"\nStarting HomePilot Production Scheduler Daemon (interval: {args.interval}s)... Press Ctrl+C to halt.")
+            print(f"\nStarting HomePilot Production Scheduler Daemon (interval: {args.interval}s, mongodb_connected={pipeline.repo._connected})... Press Ctrl+C to halt.")
             asyncio.run(daemon.start(interval_seconds=args.interval))
 
     else:

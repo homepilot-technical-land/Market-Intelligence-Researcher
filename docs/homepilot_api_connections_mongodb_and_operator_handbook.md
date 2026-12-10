@@ -42,7 +42,7 @@ flowchart LR
 ```
 
 ### 1.1 Firecrawl API Connection (`src/connectors/firecrawl_connector.py`)
-- **Live Endpoint:** `https://api.firecrawl.dev/v1/map` and `https://api.firecrawl.dev/v1/scrape`.
+- **Live Endpoints (v2):** `https://api.firecrawl.dev/v2/map`, `https://api.firecrawl.dev/v2/scrape`, `https://api.firecrawl.dev/v2/batch/scrape`, `https://api.firecrawl.dev/v2/search`, and `https://api.firecrawl.dev/v2/team/credit-usage`.
 - **Authentication:** Bearer token authentication loaded automatically from `FIRECRAWL_API_KEY`.
 - **Mode:** Strictly `formats: ["markdown"]`. Consumes **1 credit per page**, avoiding the +4 credit fee of Firecrawl's JSON extraction.
 - **Fail-Open Dynamic:**

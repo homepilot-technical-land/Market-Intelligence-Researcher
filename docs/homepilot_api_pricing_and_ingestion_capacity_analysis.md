@@ -37,10 +37,11 @@ With **€14 on Firecrawl** and **€25 on the xAI API**, the system achieves co
 ### 2.1 The Credit Economics
 - **Cost:** $19/mo (monthly) or $16/mo (annual, approx. **€14.70/month**).
 - **Allowance:** **5,000 credits** per month.
-- **Consumption:**
-  - Standard page scrape (`/v1/scrape` returning markdown): **1 credit per page**.
-  - Site mapping (`/v1/map`): **1 credit per 100 discovered URLs**.
-  - Deep crawl (`/v1/crawl`): **1 credit per page**.
+- **Consumption (Firecrawl v2):**
+  - Standard page scrape (`/v2/scrape` returning markdown, optionally with zero-extra-cost `git-diff` `changeTracking`): **1 credit per page**.
+  - Site mapping (`/v2/map`): **1 credit per call** (regardless of `limit`, up to 100,000 URLs).
+  - Web search (`/v2/search` with free Search Highlights): **2 credits per 10 results**.
+  - Deep crawl (`/v2/crawl`) / batch scrape (`/v2/batch/scrape`): **1 credit per page** (+1 credit per PDF page, capped via `maxPages`).
 
 ### 2.2 Preserving the Full 5,000 Page Allowance
 > [!TIP]

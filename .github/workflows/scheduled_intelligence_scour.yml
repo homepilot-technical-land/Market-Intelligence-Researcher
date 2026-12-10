@@ -7,9 +7,9 @@ on:
   workflow_dispatch: # Allows manual trigger from GitHub UI anytime ("Run on demand")
     inputs:
       max_sources:
-        description: 'Maximum sources to scour in this run (leave blank for all due)'
+        description: 'Maximum due sources to scour in this run (number, or "all" for all due)'
         required: false
-        default: '5'
+        default: '6'
 
 jobs:
   scour:
@@ -32,22 +32,33 @@ jobs:
           pip install -r requirements.txt
 
       - name: Environment Diagnostics & Pre-flight Check
+        env:
+          MONGODB_URI_SECRET: ${{ secrets.MONGODB_URI }}
+          FIRECRAWL_API_KEY_SECRET: ${{ secrets.FIRECRAWL_API_KEY }}
+          XAI_API_KEY_SECRET: ${{ secrets.XAI_API_KEY }}
+          EXA_API_KEY_SECRET: ${{ secrets.EXA_API_KEY }}
         run: |
           echo "=== HomePilot Market Intelligence Cloud Scour Diagnostics ==="
-          if [ -z "${{ secrets.FIRECRAWL_API_KEY }}" ]; then
+          if [ -z "$MONGODB_URI_SECRET" ]; then
+            echo "::error::MONGODB_URI is not set in GitHub Secrets. Aborting to prevent a silent in-memory fallback run."
+            exit 1
+          else
+            echo "✓ MONGODB_URI is set."
+          fi
+          if [ -z "$FIRECRAWL_API_KEY_SECRET" ]; then
             echo "::warning::FIRECRAWL_API_KEY is not set in GitHub Secrets. Live Firecrawl scraping will fall back to simulation."
           else
             echo "✓ FIRECRAWL_API_KEY is set."
           fi
-          if [ -z "${{ secrets.MONGODB_URI }}" ]; then
-            echo "::warning::MONGODB_URI is not set in GitHub Secrets. Storage will operate using memory fallback."
-          else
-            echo "✓ MONGODB_URI is set."
-          fi
-          if [ -z "${{ secrets.XAI_API_KEY }}" ]; then
+          if [ -z "$XAI_API_KEY_SECRET" ]; then
             echo "::warning::XAI_API_KEY is not set in GitHub Secrets. Grok reasoning will operate using deterministic fallback."
           else
             echo "✓ XAI_API_KEY is set."
+          fi
+          if [ -z "$EXA_API_KEY_SECRET" ]; then
+            echo "::warning::EXA_API_KEY is not set in GitHub Secrets. Exa neural search and Horizon Canary Radar will operate in offline fallback."
+          else
+            echo "✓ EXA_API_KEY is set."
           fi
 
       - name: Execute Autonomous Scour Cycle
@@ -57,5 +68,11 @@ jobs:
           MONGODB_DB_NAME: marketintelligenceresearch
           FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
           XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
+          MAX_SOURCES_INPUT: ${{ github.event.inputs.max_sources || '6' }}
         run: |
-          python cli.py run-daemon --once
+          if [ "$MAX_SOURCES_INPUT" = "all" ] || [ -z "$MAX_SOURCES_INPUT" ]; then
+            python cli.py run-daemon --once --require-db
+          else
+            python cli.py run-daemon --once --max-sources "$MAX_SOURCES_INPUT" --require-db
+          fi

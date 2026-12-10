@@ -55,21 +55,34 @@ class MongoDBManager:
         self.db: Optional[Database] = None
 
     def connect(self) -> bool:
-        """Connect to MongoDB with a short timeout to fail fast if offline."""
+        """Connect to MongoDB with TLS CA verification (via certifi for Atlas/TLS URIs)
+        and environment-appropriate timeouts."""
         if not self.uri or not (self.uri.startswith("mongodb://") or self.uri.startswith("mongodb+srv://")):
-            logger.warning(f"MongoDB URI invalid or empty ('{self.uri}'). Operating with memory fallback.")
+            logger.warning("MongoDB URI invalid or empty. Operating with memory fallback.")
             self.client = None
             self.db = None
             return False
 
+        is_tls_uri = self.uri.startswith("mongodb+srv://") or "tls=true" in self.uri.lower() or "ssl=true" in self.uri.lower()
+        is_local = "localhost" in self.uri or "127.0.0.1" in self.uri
+        timeout_ms = 2000 if (is_local and not is_tls_uri) else 10000
+
+        client_kwargs = {"serverSelectionTimeoutMS": timeout_ms}
+        if is_tls_uri:
+            try:
+                import certifi
+                client_kwargs["tlsCAFile"] = certifi.where()
+            except ImportError:
+                pass
+
         try:
-            self.client = MongoClient(self.uri, serverSelectionTimeoutMS=2000)
+            self.client = MongoClient(self.uri, **client_kwargs)
             self.client.admin.command("ping")
             self.db = self.client[self.db_name]
             logger.info(f"Connected to MongoDB database: {self.db_name}")
             return True
         except (ConnectionFailure, ServerSelectionTimeoutError, Exception) as e:
-            logger.warning(f"MongoDB connection failed at {self.uri}: {e}. Operating with memory fallback.")
+            logger.warning(f"MongoDB connection failed for database '{self.db_name}': {e}. Operating with memory fallback.")
             self.client = None
             self.db = None
             return False

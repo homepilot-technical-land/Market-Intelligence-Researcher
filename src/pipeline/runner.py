@@ -61,7 +61,7 @@ class MarketIntelligencePipeline:
         )
 
     def load_sources_from_registry(self, registry_path: str = "config/sources_registry.json") -> int:
-        """Loads and upserts approved sources from the config registry."""
+        """Loads and upserts approved sources from the config registry, preserving crawl history."""
         if not os.path.exists(registry_path):
             raise FileNotFoundError(f"Registry file not found at: {registry_path}")
 
@@ -69,8 +69,43 @@ class MarketIntelligencePipeline:
             data = json.load(f)
 
         sources = data.get("sources", [])
+        existing_map = {s.source_id: s for s in self.repo.list_sources(active_only=False)}
         count = 0
         for s_data in sources:
+            existing = existing_map.get(s_data["id"])
+            source = IntelligenceSource(
+                source_id=s_data["id"],
+                name=s_data["name"],
+                root_url=s_data["url"],
+                ecosystem=s_data["ecosystem"],
+                tier=s_data.get("tier", 2 if "gov" in s_data["id"] or "revenue" in s_data["id"] else 3),
+                connector_type=s_data.get("connector_type", "firecrawl"),
+                cadence=s_data.get("cadence", "daily"),
+                discovery=s_data.get("discovery"),
+                tags=s_data.get("tags", []),
+                last_crawled_at=existing.last_crawled_at if existing else None,
+                active=existing.active if existing else True
+            )
+            self.repo.upsert_source(source)
+            count += 1
+
+        logger.info(f"Loaded and registered {count} sources from {registry_path}.")
+        return count
+
+    def sync_missing_sources_from_registry(self, registry_path: str = "config/sources_registry.json") -> int:
+        """Inserts any newly added sources from the config registry that are missing in the repository,
+        leaving existing sources and their crawl timestamps untouched."""
+        if not os.path.exists(registry_path):
+            raise FileNotFoundError(f"Registry file not found at: {registry_path}")
+
+        with open(registry_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        existing_ids = {s.source_id for s in self.repo.list_sources(active_only=False)}
+        added = 0
+        for s_data in data.get("sources", []):
+            if s_data["id"] in existing_ids:
+                continue
             source = IntelligenceSource(
                 source_id=s_data["id"],
                 name=s_data["name"],
@@ -84,10 +119,11 @@ class MarketIntelligencePipeline:
                 active=True
             )
             self.repo.upsert_source(source)
-            count += 1
+            added += 1
 
-        logger.info(f"Loaded and registered {count} sources from {registry_path}.")
-        return count
+        if added:
+            logger.info(f"Synced {added} newly added registry sources from {registry_path}.")
+        return added
 
     def filter_url_tier1(self, url: str) -> Tuple[bool, str]:
         """Tier 1 heuristic regex and path filter."""
@@ -96,35 +132,44 @@ class MarketIntelligencePipeline:
                 return False, f"Matched exclude pattern: {pattern}"
         return True, "Passed Tier 1 heuristic filter"
 
-    def evaluate_semantic_score(self, url: str) -> float:
-        """Tier 2 lightweight semantic relevance pre-filter (0.0 to 1.0)."""
-        url_lower = url.lower()
+    def evaluate_semantic_score(self, url: str, title: str = "", description: str = "") -> float:
+        """Tier 2 lightweight semantic relevance pre-filter (0.0 to 1.0) using URL + v2 Map title/description."""
+        combined_lower = f"{url} {title} {description}".lower()
         primary_signals = ["home", "mortgage", "housing", "property", "first-time", "buyer", "developer", "deposit", "scheme", "financial-difficulty"]
         secondary_signals = ["planning", "rate", "credit", "affordability", "guide", "loan"]
         
         score = 0.3 # Base score for reaching tier 2
         for s in primary_signals:
-            if s in url_lower:
+            if s in combined_lower:
                 score += 0.3
         for s in secondary_signals:
-            if s in url_lower:
+            if s in combined_lower:
                 score += 0.15
 
         return min(1.0, round(score, 2))
 
     def run_source_discovery(self, source_id: str, limit: int = 50) -> List[DiscoveredURL]:
-        """Stage 01: Discover URLs via Firecrawl Map and apply 2-stage classification."""
+        """Stage 01: Discover URLs via Firecrawl v2 Map (with relevance search & title/description metadata) and apply 2-stage classification."""
         source = self.repo.get_source(source_id)
         if not source:
             raise ValueError(f"Source not found: {source_id}")
 
         logger.info(f"Mapping source: {source.name} ({source.root_url})")
-        raw_urls = self.connector.map_urls(source.root_url, limit=limit)
+        search_hint = " ".join(t.replace("_", " ") for t in (source.tags or [])[:3]).strip() or None
+        if hasattr(self.connector, "map_urls_rich"):
+            raw_items = self.connector.map_urls_rich(source.root_url, limit=limit, search=search_hint)
+        else:
+            raw_items = [{"url": u, "title": "", "description": ""} for u in self.connector.map_urls(source.root_url, limit=limit)]
+
         discovered_items: List[DiscoveredURL] = []
 
-        for url in raw_urls:
+        for item in raw_items:
+            url = item["url"] if isinstance(item, dict) else item
+            title = item.get("title", "") if isinstance(item, dict) else ""
+            description = item.get("description", "") if isinstance(item, dict) else ""
+
             is_approved, reason = self.filter_url_tier1(url)
-            semantic_score = self.evaluate_semantic_score(url) if is_approved else 0.0
+            semantic_score = self.evaluate_semantic_score(url, title=title, description=description) if is_approved else 0.0
 
             url_item = DiscoveredURL(
                 url=url,
@@ -201,9 +246,9 @@ class MarketIntelligencePipeline:
         return discovered_items
 
     def process_url(self, source_id: str, url: str) -> Optional[ExtractedDocument]:
-        """Stage 02 & 03: Scrape, normalise, check hash for idempotency, detect changes,
+        """Stage 02 & 03: Scrape fresh content (max_age=0), normalise, check hash for idempotency, detect changes,
         extract outbound entities into the Synchronized Mesh, and recover dead links via Exa."""
-        scrape_result = self.connector.scrape_url(url)
+        scrape_result = self.connector.scrape_url(url, max_age=0)
         raw_markdown = scrape_result.get("markdown", "")
         title = scrape_result.get("title", "")
         status_code = scrape_result.get("status", 200)

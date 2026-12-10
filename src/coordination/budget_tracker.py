@@ -251,3 +251,23 @@ class BudgetGovernanceTracker:
         burn.last_updated_at = datetime.now(timezone.utc)
         self._local_burn_store[month] = burn.model_dump()
         self._save_burn_state()
+
+    def sync_with_firecrawl_usage(self, usage: Optional[Dict[str, Any]]) -> MonthlyBudgetBurn:
+        """Reconciles local Firecrawl credit counters against live GET /v2/team/credit-usage output."""
+        burn = self.get_current_burn()
+        if not usage or not usage.get("success", True):
+            return burn
+
+        plan_credits = usage.get("plan_credits")
+        remaining_credits = usage.get("remaining_credits")
+        if isinstance(plan_credits, (int, float)) and plan_credits > 0 and isinstance(remaining_credits, (int, float)):
+            month = self._current_month()
+            plan_int = int(plan_credits)
+            used_int = max(0, plan_int - int(remaining_credits))
+            burn.firecrawl_credit_limit = plan_int
+            burn.firecrawl_credits_used = used_int
+            burn.last_updated_at = datetime.now(timezone.utc)
+            self._local_burn_store[month] = burn.model_dump()
+            self._save_burn_state()
+
+        return burn

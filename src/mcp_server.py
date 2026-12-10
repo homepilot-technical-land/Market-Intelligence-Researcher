@@ -454,16 +454,24 @@ def scrape_web_url(url: str, only_main_content: bool = True) -> Dict[str, Any]:
     }
 
 @server.tool()
-def search_web_sources(query: str, limit: int = 3) -> Dict[str, Any]:
-    """Execute a search-then-scrape query across live Irish housing and market sources using Firecrawl.
+def search_web_sources(
+    query: str,
+    limit: int = 3,
+    sources: Optional[List[str]] = None,
+    tbs: Optional[str] = None
+) -> Dict[str, Any]:
+    """Execute a Firecrawl v2 search query across live Irish housing and market sources.
     
     Covers market policies, price changes, and regulatory guidelines for both First-Time Buyers and Second-Time Buyers.
+    Supports Firecrawl v2 free Search Highlights, multi-source search (`["web", "news"]`), and `tbs` freshness filters (`qdr:d`, `qdr:w`, `sbd:1`).
     
     Args:
         query: Search query (e.g. 'Central Bank second time buyer mortgage rules', 'Help to Buy cap Meath').
-        limit: Max search results to return (default 3).
+        limit: Max search results to return per source (default 3).
+        sources: Optional list of v2 search sources (e.g. ['web', 'news']). Defaults to ['web'].
+        tbs: Optional time filter (e.g. 'qdr:d', 'qdr:w', 'sbd:1,qdr:w').
     """
-    results = firecrawl_conn.search(query=query, limit=limit)
+    results = firecrawl_conn.search(query=query, limit=limit, sources=sources, tbs=tbs)
     return {
         "query": query,
         "results_count": len(results),
@@ -572,13 +580,23 @@ def extract_social_thread(platform: str, url_or_query: str) -> Dict[str, Any]:
     # 4. Instagram
     elif "instagram" in platform_clean or "insta" in platform_clean:
         if url_or_query.startswith("http"):
-            actions = [FirecrawlConnector.build_wait_action(milliseconds=2000)]
-            scrape_res = firecrawl_conn.scrape_url(url=url_or_query, only_main_content=True, actions=actions)
+            # Firecrawl v2 routes Instagram URLs through third-party data providers (8-50 credits/call)
+            # and rejects browser `actions` with HTTP 400 THIRD_PARTY_DATA_UNSUPPORTED_OPTION.
+            # Enforce STRICT_EXCLUDED_DOMAINS policy and return lightweight public search snippets instead.
+            search_res = firecrawl_conn.search(query=f"site:instagram.com {url_or_query}", limit=2)
+            snippets = [r.get("description", "") for r in search_res if r.get("description")]
             return {
                 "platform": "instagram",
                 "url": url_or_query,
-                "caption_and_metadata": scrape_res.get("markdown", "")[:3000],
-                "extraction_method": "firecrawl_instagram_hydrate"
+                "status": "blocked_by_domain_policy",
+                "http_status": 403,
+                "error": (
+                    "Direct Instagram URL scraping is blocked by HomePilot's domain & budget policy "
+                    "(Firecrawl v2 routes Instagram through third-party data providers at 8-50 credits/request "
+                    "and does not support browser actions on Instagram URLs)."
+                ),
+                "available_search_snippets": snippets,
+                "extraction_method": "firecrawl_v2_search_snippets"
             }
         else:
             search_query = f"site:instagram.com {url_or_query} Irish property mortgage"

@@ -4,10 +4,13 @@ from pydantic import BaseModel, Field, HttpUrl
 
 class FirecrawlConfig(BaseModel):
     mode: str = Field(default="map_then_crawl", description="map, crawl, map_then_crawl, scrape")
-    max_depth: int = Field(default=2, ge=1, le=5)
+    max_depth: int = Field(default=2, ge=1, le=5, description="Legacy v1 path depth (deprecated in v2; use include_paths/exclude_paths regexes or max_discovery_depth)")
+    max_discovery_depth: Optional[int] = Field(default=None, ge=1, le=10, description="Firecrawl v2 link-discovery hop limit")
     page_limit: int = Field(default=100, ge=1, le=1000)
     include_paths: List[str] = Field(default_factory=list)
     exclude_paths: List[str] = Field(default_factory=list)
+    sitemap: str = Field(default="include", description="Firecrawl v2 sitemap mode: include, skip, or only")
+    crawl_entire_domain: bool = Field(default=False, description="Firecrawl v2 replacement for allowBackwardLinks")
 
 class RateLimitConfig(BaseModel):
     requests_per_minute: int = Field(default=10, ge=1, le=60)

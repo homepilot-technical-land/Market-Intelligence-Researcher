@@ -103,3 +103,97 @@ def test_scheduler_daemon_single_cycle_execution():
     assert cycle_result["cadence_job"]["status"] == "success"
     assert cycle_result["cadence_job"]["sources_checked"] <= 1
     assert cycle_result["gap_batch_job"]["status"] == "success"
+
+
+def test_is_source_due_supports_daily_and_weekly_cadences():
+    from datetime import datetime, timezone, timedelta
+    from src.models.source import IntelligenceSource
+
+    now = datetime(2026, 12, 4, 8, 0, tzinfo=timezone.utc)
+    daily_src = IntelligenceSource(
+        source_id="src_daily", name="Daily", root_url="https://gov.ie",
+        ecosystem="statutory_regulatory", cadence="daily",
+        last_crawled_at=now - timedelta(hours=20)
+    )
+    weekly_never = IntelligenceSource(
+        source_id="src_weekly_new", name="Weekly New", root_url="https://meath.ie",
+        ecosystem="local_authorities", cadence="weekly", last_crawled_at=None
+    )
+    weekly_recent = IntelligenceSource(
+        source_id="src_weekly_recent", name="Weekly Recent", root_url="https://meath.ie",
+        ecosystem="local_authorities", cadence="weekly",
+        last_crawled_at=now - timedelta(days=3)
+    )
+    weekly_overdue = IntelligenceSource(
+        source_id="src_weekly_due", name="Weekly Due", root_url="https://meath.ie",
+        ecosystem="local_authorities", cadence="weekly",
+        last_crawled_at=now - timedelta(days=8)
+    )
+
+    assert ProductionSchedulerDaemon.is_source_due(daily_src, now_utc=now) is True
+    assert ProductionSchedulerDaemon.is_source_due(weekly_never, now_utc=now) is True
+    assert ProductionSchedulerDaemon.is_source_due(weekly_recent, now_utc=now) is False
+    assert ProductionSchedulerDaemon.is_source_due(weekly_overdue, now_utc=now) is True
+
+
+def test_closed_loop_gap_job_resolves_mcp_knowledge_gap_backlog():
+    from unittest.mock import MagicMock
+    from src.models.research import ResearchObjective
+    from src.storage.mongo_client import MongoDBManager
+
+    # Use offline repo so test is hermetic and fast
+    offline_mgr = MongoDBManager(uri="invalid://offline", db_name="homepilot_intelligence_test")
+    repo = IntelligenceRepository(db_manager=offline_mgr)
+    pipeline = MarketIntelligencePipeline(repository=repo)
+
+    # Seed an MCP-format knowledge gap (no 'status' or 'topic' fields — uses title + strategic_dimension)
+    gap_obj = ResearchObjective(
+        objective_id="gap_test1234",
+        title="Help to Buy cap Budget 2027 submission",
+        strategic_dimension="knowledge_gap_backlog",
+        core_questions=["What is the Department of Finance pre-Budget 2027 HTB proposal?"],
+        active=True
+    )
+    repo.save_research_objective(gap_obj)
+
+    # Mock Firecrawl search & scrape
+    pipeline.connector.is_configured = MagicMock(return_value=True)
+    pipeline.connector.search = MagicMock(return_value=[{"url": "https://www.gov.ie/en/htb-test"}])
+    pipeline.process_url = MagicMock(return_value=None)
+
+    daemon = ProductionSchedulerDaemon(repository=repo, pipeline=pipeline)
+    res = daemon.execute_closed_loop_gap_job(max_gaps=5)
+
+    assert res["status"] == "success"
+    assert res["gaps_matched"] == 1
+    assert res["gaps_processed"] == 1
+    stored = repo._store["research_objectives"]["gap_test1234"]
+    assert stored["status"] == "investigated"
+    assert stored["active"] is False
+
+
+def test_sync_missing_sources_preserves_existing_crawl_timestamps():
+    from datetime import datetime, timezone
+    from src.models.source import IntelligenceSource
+    from src.storage.mongo_client import MongoDBManager
+
+    offline_mgr = MongoDBManager(uri="invalid://offline", db_name="homepilot_intelligence_test")
+    repo = IntelligenceRepository(db_manager=offline_mgr)
+    pipeline = MarketIntelligencePipeline(repository=repo)
+
+    crawled_ts = datetime(2026, 11, 23, 21, 55, tzinfo=timezone.utc)
+    repo.upsert_source(IntelligenceSource(
+        source_id="ccpc_homebuyers_guides",
+        name="CCPC",
+        root_url="https://www.ccpc.ie",
+        ecosystem="statutory_regulatory",
+        cadence="daily",
+        last_crawled_at=crawled_ts
+    ))
+
+    added = pipeline.sync_missing_sources_from_registry("config/sources_registry.json")
+    assert added == 82
+    all_sources = repo.list_sources(active_only=False)
+    assert len(all_sources) == 83
+    preserved = repo.get_source("ccpc_homebuyers_guides")
+    assert preserved.last_crawled_at == crawled_ts
