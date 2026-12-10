@@ -281,7 +281,7 @@ Official guidance regarding Irish housing, first-time buyer eligibility, and mor
 
 ## Overview
 Recent market updates indicate revisions to scheme criteria and borrowing calculations.
-- Maximum Help to Buy relief claim remains at €30,000.
+- Maximum Help to Buy further enhanced relief claim is up to €35,000 (from 7 Oct 2026).
 - First Home Scheme price caps updated across key commuter counties (Dublin, Kildare, Meath, Wicklow).
 - Average starter home transaction price increased by 4.2% year-on-year.
 - Central Bank mortgage lending rules allow 4x income for first-time buyers with a 10% minimum deposit.

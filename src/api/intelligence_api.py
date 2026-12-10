@@ -579,7 +579,7 @@ class ProvenanceVerifyRequest(BaseModel):
 @app.get("/api/v1/intelligence/readiness")
 def get_platform_readiness():
     """Returns live 5-dimension Platform Readiness Score, SRE Knowledge ROI metrics, and Atlas M0 stats."""
-    readiness = PlatformReadinessScorer.evaluate()
+    readiness = PlatformReadinessScorer.evaluate(repository=repo)
     roi = KnowledgeROIMetrics.compute(repository=repo, budget_tracker=budget_tracker)
     storage_stats = repo.get_storage_efficiency_stats()
     return {
@@ -588,6 +588,34 @@ def get_platform_readiness():
         "atlas_m0_storage": storage_stats,
         "synapse_queue": mesh_director.synapse.get_queue_stats()
     }
+
+
+@app.get("/api/v1/intelligence/statutory/benchmarks")
+def get_statutory_benchmarks_endpoint(county: Optional[str] = None):
+    """Returns dynamically verified Irish statutory housing benchmarks (FHS 31 Local Authorities & Revenue.ie HTB)."""
+    from src.intelligence.statutory_sync import StatutoryBenchmarkSyncService
+    svc = StatutoryBenchmarkSyncService(repository=repo)
+    staleness = svc.get_staleness_status()
+    if county:
+        return {
+            "county_lookup": svc.get_fhs_ceiling(county),
+            "help_to_buy": svc.get_htb_rules(),
+            "staleness": staleness,
+        }
+    return {
+        "benchmarks": svc.get_benchmarks(),
+        "staleness": staleness,
+    }
+
+
+@app.post("/api/v1/intelligence/statutory/sync", dependencies=[Depends(verify_internal_auth)])
+def sync_statutory_benchmarks_endpoint(force: bool = False):
+    """Triggers biweekly/monthly live verification of firsthomescheme.ie and revenue.ie."""
+    from src.intelligence.statutory_sync import StatutoryBenchmarkSyncService
+    svc = StatutoryBenchmarkSyncService(repository=repo)
+    result = svc.sync_if_due(force=force)
+    _metrics_cache.clear()
+    return result
 
 
 @app.get("/api/v1/intelligence/mesh/status")

@@ -147,11 +147,15 @@ class ObjectiveResearchEngine:
                 ""
             ])
 
+        from src.intelligence.statutory_sync import StatutoryBenchmarkSyncService
+        htb_max = StatutoryBenchmarkSyncService(repository=self.repo).get_htb_rules().get("current_max_relief_eur")
+        htb_display = f"HTB up to €{htb_max:,}" if htb_max else "Help to Buy"
+
         report_lines.extend([
             "## 3. Systems Dynamics & Bottleneck Observations",
-            "- **The Inflow/Outflow Disparity:** While nominal subsidies (HTB €30k, FHS equity share) provide upfront capital inflows, starter home asking prices in commuter counties (Navan/Meath) have capitalized the subsidy into base prices.",
-            "- **The Hidden Closing Cost Bottleneck:** First-time buyers exhaust 100% of their accumulated savings on the 10% cash deposit, leaving an average €7,500–€12,000 cash deficit for conveyancing, stamp duty, valuation, and structural survey fees.",
-            "- **Conveyancing Latency Lag:** The delay between AIP (Approval in Principle) and drawdown average 12–16 weeks, risking bank mortgage offer expiration during rate adjustment cycles.",
+            f"- **The Inflow/Outflow Disparity:** While nominal subsidies ({htb_display}, FHS equity share) provide upfront capital inflows, starter home asking prices in commuter counties (Navan/Meath) frequently capitalize subsidies into base prices.",
+            "- **The Itemised Closing Cost Bottleneck:** First-time buyers often allocate 100% of accumulated savings to the 10% cash deposit, leaving insufficient liquidity for separate statutory fees (Stamp Duty at 1% excl. VAT on new builds, Land Registry €400–€800 by value, Mortgage Registration €175) and independent solicitor, valuation, and structural survey quotes.",
+            "- **Conveyancing Latency Lag:** The delay between AIP (Approval in Principle) and drawdown averages 12–16 weeks, risking bank mortgage offer expiration during rate adjustment cycles.",
             "",
             "## 4. Identified Empirical Evidence Gaps",
             "\n".join([f"- **Gap {i+1}:** {gap}" for i, gap in enumerate(gaps)]),

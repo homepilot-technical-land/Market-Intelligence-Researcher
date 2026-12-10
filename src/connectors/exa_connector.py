@@ -32,7 +32,8 @@ class ExaConnector:
         base_url: Optional[str] = None,
         cache_client: Optional[Any] = None,
         budget_tracker: Optional[Any] = None,
-        repository: Optional[Any] = None
+        repository: Optional[Any] = None,
+        allow_simulation: Optional[bool] = None
     ):
         if api_key is None:
             self.api_key = os.getenv("EXA_API_KEY", "")
@@ -44,6 +45,34 @@ class ExaConnector:
         self.budget_tracker = budget_tracker
         self._memory_cache: Dict[str, Dict[str, Any]] = {}
         self.client = httpx.Client(timeout=45.0)
+        if allow_simulation is not None:
+            self.allow_simulation = allow_simulation
+        else:
+            is_production = (
+                os.getenv("PYTHON_ENV", "").lower() == "production"
+                or os.getenv("ENVIRONMENT", "").lower() == "production"
+                or os.getenv("RENDER", "").lower() == "true"
+            )
+            in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+            self.allow_simulation = in_pytest and not is_production
+
+    def _unconfigured_error(self, endpoint: str, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Fail-closed response returned whenever EXA_API_KEY is missing in production/non-test runtimes."""
+        payload: Dict[str, Any] = {
+            "success": False,
+            "simulated": False,
+            "configured": False,
+            "endpoint": endpoint,
+            "error": (
+                "Exa AI API key (EXA_API_KEY) is not configured. "
+                "Fail-closed mode is active so simulated/fake URLs are never returned in production. "
+                "Set EXA_API_KEY in the environment (e.g. Render Environment Variables) to enable live Exa neural search."
+            ),
+            "results": []
+        }
+        if extra:
+            payload.update(extra)
+        return payload
 
     def is_configured(self) -> bool:
         """Determines if a valid Exa API key is present."""
@@ -211,7 +240,10 @@ class ExaConnector:
                 return {"success": False, "query": query, "error": msg, "results": []}
 
         if not self.is_configured():
-            logger.info("Exa API key not configured. Using deterministic simulation.")
+            if not self.allow_simulation:
+                logger.error("Exa API key not configured and simulation disabled — failing closed for /search.")
+                return self._unconfigured_error("search", {"query": query})
+            logger.info("Exa API key not configured (test mode). Using deterministic simulation.")
             sim = self._simulate_search(query, include_domains, num_results)
             if use_cache:
                 self._store_cache(cache_key, sim, "search")
@@ -307,7 +339,10 @@ class ExaConnector:
                 return {"success": False, "target_url": url, "error": msg, "results": []}
 
         if not self.is_configured():
-            logger.info("Exa API key not configured. Using deterministic simulation.")
+            if not self.allow_simulation:
+                logger.error("Exa API key not configured and simulation disabled — failing closed for /findSimilar.")
+                return self._unconfigured_error("findSimilar", {"target_url": url})
+            logger.info("Exa API key not configured (test mode). Using deterministic simulation.")
             sim = self._simulate_find_similar(url, include_domains, num_results)
             if use_cache:
                 self._store_cache(cache_key, sim, "findSimilar")
@@ -428,7 +463,10 @@ class ExaConnector:
                 return {"success": False, "error": msg, "results": []}
 
         if not self.is_configured():
-            logger.info("Exa API key not configured. Using deterministic simulation.")
+            if not self.allow_simulation:
+                logger.error("Exa API key not configured and simulation disabled — failing closed for /contents.")
+                return self._unconfigured_error("contents")
+            logger.info("Exa API key not configured (test mode). Using deterministic simulation.")
             sim = self._simulate_get_contents(safe_urls, highlights)
             if use_cache:
                 self._store_cache(cache_key, sim, "contents")
@@ -488,7 +526,7 @@ class ExaConnector:
                 "score": 0.942,
                 "highlights": [
                     "Income eligibility limit is set at €65,000 for a single applicant and €75,000 for joint applicants.",
-                    "Help to Buy maximum relief remains €30,000 and Croi Conaithe vacant property grant up to €50,000."
+                    "Help to Buy further enhanced maximum relief is up to €35,000 (from 7 Oct 2026) and Croi Conaithe vacant property grant up to €50,000."
                 ]
             }
         ]
@@ -534,7 +572,7 @@ class ExaConnector:
             results.append({
                 "url": u,
                 "id": u,
-                "text": f"Simulated statutory document text extracted from {u}. Help to Buy maximum €30,000 relief applies.",
+                "text": f"Simulated statutory document text extracted from {u}. Help to Buy maximum €35,000 relief applies.",
                 "highlights": [
                     "Maximum purchase price ceiling is €385,000.",
                     "Minimum equity share retained by Local Authority is 15%."

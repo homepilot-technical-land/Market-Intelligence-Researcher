@@ -213,14 +213,92 @@ def get_campaign_social_spikes(limit: int = 5) -> List[Dict[str, Any]]:
 
 @server.tool()
 def search_evidence_pool(query: str, limit: int = 5) -> List[Dict[str, Any]]:
-    """Search verified ground-truth quotations, data points, and ingested documents stored in the 14-collection MongoDB database.
-    
+    """Search verified ground-truth quotations, data points, and ingested documents stored in MongoDB.
+
+    Filters evidence records by tokenized keyword matching across claims, verbatim quotes, document IDs,
+    and source URLs, ranking by relevance and newest-first so newly written records are immediately
+    discoverable. Returns an empty list if no records match a specific query.
+
     Args:
-        query: Search term (e.g. 'First Home Scheme cap', 'booking deposit forfeit', 'conveyancing timeline').
+        query: Search term (e.g. 'First Home Scheme cap', 'Waterford', 'Help to Buy', or a specific doc_id).
         limit: Max number of evidence records to return (default 5).
     """
-    evidence_records = repo.list_evidence(limit=limit)
+    evidence_records = repo.search_evidence(query=query, limit=limit)
     return [e.model_dump() for e in evidence_records]
+
+
+@server.tool()
+def list_knowledge_gaps(limit: int = 10, active_only: bool = False) -> List[Dict[str, Any]]:
+    """Read back submitted knowledge gaps / research objectives from MongoDB (newest-first).
+
+    Args:
+        limit: Max number of knowledge gap records to return (default 10).
+        active_only: If True, return only active objectives (default False).
+    """
+    objectives = repo.list_research_objectives(limit=limit, active_only=active_only)
+    return [o.model_dump() for o in objectives]
+
+
+@server.tool()
+def get_research_record(doc_id: str) -> Dict[str, Any]:
+    """Read back a previously submitted research record by doc_id across documents, evidence, and insights.
+
+    Args:
+        doc_id: The document identifier returned by submit_research_assessment (e.g. 'grok_doc_xxxxxxxx').
+    """
+    doc = repo.get_document(doc_id)
+    evid_matches = repo.search_evidence(query=doc_id, limit=5)
+    matching_evidence = [e.model_dump() for e in evid_matches if e.doc_id == doc_id]
+    if not doc and not matching_evidence:
+        return {
+            "found": False,
+            "doc_id": doc_id,
+            "error": f"No research record found with doc_id '{doc_id}'."
+        }
+    return {
+        "found": True,
+        "doc_id": doc_id,
+        "document": doc.model_dump() if doc else None,
+        "evidence_records": matching_evidence,
+    }
+
+
+@server.tool()
+def get_statutory_benchmarks(county: Optional[str] = None) -> Dict[str, Any]:
+    """Return live-verified Irish statutory housing benchmarks (First Home Scheme ceilings across all
+    31 Local Authorities and Revenue.ie Help to Buy limits) stored in MongoDB and synced biweekly/monthly
+    from firsthomescheme.ie and revenue.ie.
+
+    Args:
+        county: Optional Irish county or Local Authority (e.g. 'Waterford', 'Cork City', 'Meath', 'Dublin').
+    """
+    from src.intelligence.statutory_sync import StatutoryBenchmarkSyncService
+    svc = StatutoryBenchmarkSyncService(repository=repo, connector=firecrawl_conn)
+    staleness = svc.get_staleness_status()
+    if county:
+        return {
+            "county_lookup": svc.get_fhs_ceiling(county),
+            "help_to_buy": svc.get_htb_rules(),
+            "staleness": staleness,
+        }
+    return {
+        "benchmarks": svc.get_benchmarks(),
+        "staleness": staleness,
+    }
+
+
+@server.tool()
+def sync_statutory_benchmarks(force: bool = False) -> Dict[str, Any]:
+    """Verify official First Home Scheme (firsthomescheme.ie) and Help to Buy (revenue.ie) websites
+    and update MongoDB if overdue (biweekly default) or if force=True.
+
+    Args:
+        force: If True, forces a live scrape even if within the biweekly verification window.
+    """
+    from src.intelligence.statutory_sync import StatutoryBenchmarkSyncService
+    svc = StatutoryBenchmarkSyncService(repository=repo, connector=firecrawl_conn)
+    res = svc.sync_if_due(force=force)
+    return {k: v for k, v in res.items() if k != "snapshot"}
 
 @server.tool()
 def submit_knowledge_gap(topic: str, questions: List[str]) -> Dict[str, Any]:
@@ -407,23 +485,30 @@ def submit_campaign_blueprint(
 @server.tool()
 def ask_research_engine(question: str, county: Optional[str] = "Meath") -> Dict[str, Any]:
     """Ask the HomePilot Market Intelligence Researcher a direct analytical question.
-    The engine queries internal MongoDB evidence, live PPR pricing, and CSO inflation indicators to return a grounded assessment.
+    The engine queries internal MongoDB evidence filtered by the question, live verified statutory
+    benchmarks, PPR pricing, and CSO indicators to return a grounded assessment.
     
     Args:
         question: The analytical question or hypothesis to evaluate.
         county: Optional target Irish county (default 'Meath').
     """
-    affordability = ppr_conn.calculate_county_affordability_benchmarks(county=county or "Meath")
+    from src.intelligence.statutory_sync import StatutoryBenchmarkSyncService
+    svc = StatutoryBenchmarkSyncService(repository=repo, connector=firecrawl_conn)
+    target_county = county or "Meath"
+    affordability = ppr_conn.calculate_county_affordability_benchmarks(county=target_county)
     cso_data = cso_conn.fetch_housing_market_indicators()
-    evidence = repo.list_evidence(limit=3)
+    query_str = f"{question} {target_county}".strip()
+    evidence = repo.search_evidence(query=query_str, limit=5)
 
     return {
         "question": question,
-        "county": county,
+        "county": target_county,
         "verified_market_context": {
+            "statutory_fhs_ceiling": svc.get_fhs_ceiling(target_county),
+            "statutory_help_to_buy": svc.get_htb_rules(),
             "ppr_benchmarks": affordability,
             "cso_macro_indicators": cso_data,
-            "sample_primary_evidence": [e.model_dump() for e in evidence]
+            "matched_primary_evidence": [e.model_dump() for e in evidence]
         },
         "engine_guidance": "Use the verified market context above to answer. Adhere strictly to Rule B-02 (double citations) and Rule B-04 (dual human operator review)."
     }
@@ -458,22 +543,47 @@ def search_web_sources(
     query: str,
     limit: int = 3,
     sources: Optional[List[str]] = None,
-    tbs: Optional[str] = None
+    tbs: Optional[str] = None,
+    include_page_text: bool = True
 ) -> Dict[str, Any]:
     """Execute a Firecrawl v2 search query across live Irish housing and market sources.
     
     Covers market policies, price changes, and regulatory guidelines for both First-Time Buyers and Second-Time Buyers.
-    Supports Firecrawl v2 free Search Highlights, multi-source search (`["web", "news"]`), and `tbs` freshness filters (`qdr:d`, `qdr:w`, `sbd:1`).
+    When `include_page_text=True` (default), fetches clean main-content markdown for each result so `markdown` is populated.
+    Set `include_page_text=False` for ultra-low-cost headline/snippet discovery only.
     
     Args:
         query: Search query (e.g. 'Central Bank second time buyer mortgage rules', 'Help to Buy cap Meath').
-        limit: Max search results to return per source (default 3).
+        limit: Max search results to return per source (default 3, capped at 5 when include_page_text=True).
         sources: Optional list of v2 search sources (e.g. ['web', 'news']). Defaults to ['web'].
         tbs: Optional time filter (e.g. 'qdr:d', 'qdr:w', 'sbd:1,qdr:w').
+        include_page_text: Whether to populate each result's `markdown` page-text field (default True).
     """
-    results = firecrawl_conn.search(query=query, limit=limit, sources=sources, tbs=tbs)
+    safe_limit = min(max(1, limit), 5 if include_page_text else 10)
+    scrape_opts = (
+        {"formats": ["markdown"], "onlyMainContent": True, "removeBase64Images": True}
+        if include_page_text
+        else None
+    )
+    raw_results = firecrawl_conn.search(
+        query=query,
+        limit=safe_limit,
+        sources=sources,
+        tbs=tbs,
+        scrape_options=scrape_opts
+    )
+    results = []
+    for item in raw_results:
+        cleaned = dict(item)
+        md = cleaned.get("markdown") or ""
+        if md:
+            cleaned["markdown"] = md[:3500]
+        elif cleaned.get("description"):
+            cleaned["markdown"] = cleaned["description"]
+        results.append(cleaned)
     return {
         "query": query,
+        "include_page_text": include_page_text,
         "results_count": len(results),
         "results": results
     }
@@ -551,11 +661,13 @@ def extract_social_thread(platform: str, url_or_query: str) -> Dict[str, Any]:
         return {
             "platform": "x",
             "topic": url_or_query,
+            "verified_posts_found": getattr(intel, "verified_posts_found", False),
+            "source_posts": getattr(intel, "source_posts", []),
             "analysis": intel.analysis,
             "buyer_pain_points": intel.buyer_pain_points,
             "proposed_bot_communications": intel.proposed_bot_communications,
             "homepilot_product_alignment": intel.homepilot_product_alignment,
-            "extraction_method": "xai_grok_native"
+            "extraction_method": "xai_responses_x_search"
         }
 
     # 3. Facebook
@@ -641,7 +753,7 @@ def synthesize_x_discourse(
 def get_platform_readiness_score() -> Dict[str, Any]:
     """Audit and return the live 5-dimension Platform Readiness Score, Atlas M0 efficiency stats, and Synapse Mesh queue telemetry."""
     return {
-        "readiness": PlatformReadinessScorer.evaluate(),
+        "readiness": PlatformReadinessScorer.evaluate(repository=repo),
         "atlas_m0_storage": repo.get_storage_efficiency_stats(),
         "synapse_queue": mesh_director.synapse.get_queue_stats()
     }

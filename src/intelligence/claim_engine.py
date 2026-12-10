@@ -129,23 +129,28 @@ class ClaimEvidenceEngine:
         source_tier = self.determine_source_tier(source_url)
         now = datetime.now(timezone.utc)
 
-        # 1. Help to Buy Max Relief Check
-        htb_match = re.search(r'(?:help to buy|htb)[^\n]*?(?:€|EUR|\b)(\d{1,3}(?:,\d{3})*|\d+)\s*(?:thousand|k)?', text, re.IGNORECASE)
+        # 1. Help to Buy Max Relief Check (dynamically extracts €35,000, €30,000, or future statutory caps)
         if "help to buy" in text.lower() or "htb" in text.lower():
-            if re.search(r'(?:maximum|up to|max)[^\n]*?(?:€|EUR)\s*30[,.]?000', text, re.IGNORECASE):
+            htb_relief_matches = re.findall(
+                r'(?:maximum(?:\s+payment\s+is)?|up to|max(?:\s+relief)?)[^\n€]{0,60}?(?:€|EUR)\s*(\d{2})[,.]?000',
+                text,
+                re.IGNORECASE
+            )
+            if htb_relief_matches:
+                extracted_max_htb = max(int(m) * 1000 for m in htb_relief_matches)
                 claims.append(AtomicClaim(
                     claim_id=f"clm_htb_max_relief_{uuid.uuid4().hex[:6]}",
                     canonical_entity_id="ent_scheme_htb",
                     predicate="has_maximum_relief_eur",
-                    value=30000,
+                    value=extracted_max_htb,
                     qualifiers={"scheme": "HTB", "benefit_type": "tax_refund"},
                     temporal_validity=BiTemporalRecord(
-                        valid_time=ValidTime(effective_date=datetime(2023, 1, 1, tzinfo=timezone.utc)),
+                        valid_time=ValidTime(effective_date=datetime(2026, 10, 7, tzinfo=timezone.utc) if extracted_max_htb >= 35000 else datetime(2023, 1, 1, tzinfo=timezone.utc)),
                         lifecycle_status=LifecycleStatus.ACTIVE
                     ),
                     source_url=source_url,
                     source_tier=source_tier,
-                    provenance_chain={"excerpt": "Maximum relief of up to €30,000 under Help to Buy"},
+                    provenance_chain={"excerpt": f"Maximum relief of up to €{extracted_max_htb:,} under Help to Buy"},
                     confidence_score=95.0 if source_tier == SourceTier.TIER_1_STATUTORY else 85.0
                 ))
 

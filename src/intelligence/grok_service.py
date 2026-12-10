@@ -1,4 +1,6 @@
 import os
+import re
+import json
 import logging
 from typing import Dict, Any, List, Optional
 import httpx
@@ -20,11 +22,16 @@ class GrokResponse(BaseModel):
 class GrokStrategicIntelligence(BaseModel):
     topic: str
     analysis: str
+    verified_posts_found: bool = False
+    source_posts: List[Dict[str, str]] = Field(default_factory=list)
     buyer_pain_points: List[str] = Field(default_factory=list)
     proposed_bot_communications: List[str] = Field(default_factory=list)
     homepilot_product_alignment: List[str] = Field(default_factory=list)
     requires_human_validation: bool = True
     validation_rationale: str = ""
+    search_method: str = "xai_responses_x_search"
+    simulated: bool = False
+    error: Optional[str] = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cost_usd: float = 0.0
@@ -283,62 +290,144 @@ class GrokService:
             cost_usd=strat.cost_usd
         )
 
+    @staticmethod
+    def _extract_x_citations_from_responses_payload(data: Dict[str, Any]) -> tuple:
+        """Extracts assistant output text and verified X/Twitter post URL citations from an
+        xAI `/v1/responses` payload."""
+        text_chunks: List[str] = []
+        seen_urls = set()
+        source_posts: List[Dict[str, str]] = []
+
+        def _register_url(url: str, title: str = "") -> None:
+            clean_url = (url or "").strip().rstrip(".,);]")
+            if not clean_url or clean_url in seen_urls:
+                return
+            lower = clean_url.lower()
+            if "x.com/" in lower or "twitter.com/" in lower:
+                seen_urls.add(clean_url)
+                handle_match = re.search(r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]+)/status/(\d+)", clean_url, flags=re.IGNORECASE)
+                entry = {
+                    "url": clean_url,
+                    "author_handle": f"@{handle_match.group(1)}" if handle_match else "",
+                    "post_id": handle_match.group(2) if handle_match else "",
+                    "title": title or (f"X post by @{handle_match.group(1)}" if handle_match else "X post"),
+                }
+                source_posts.append(entry)
+
+        # 1. Inspect output[].content[] text & url_citation annotations (official xAI Responses format)
+        for item in data.get("output", []) or []:
+            if item.get("type") == "message":
+                for part in item.get("content", []) or []:
+                    if part.get("type") in ("output_text", "text") and part.get("text"):
+                        text_chunks.append(part["text"])
+                    for ann in part.get("annotations", []) or []:
+                        if ann.get("type") == "url_citation" and ann.get("url"):
+                            _register_url(ann.get("url", ""), ann.get("title", ""))
+
+        # 2. Also inspect top-level `citations` if provided
+        for cit in data.get("citations", []) or []:
+            if isinstance(cit, str):
+                _register_url(cit)
+            elif isinstance(cit, dict) and cit.get("url"):
+                _register_url(cit["url"], cit.get("title", ""))
+
+        full_text = "\n".join(text_chunks).strip()
+        return full_text, source_posts
+
+    @staticmethod
+    def _parse_structured_x_json(raw_text: str) -> Optional[Dict[str, Any]]:
+        """Attempts to parse a JSON object from Responses output text (handling optional markdown fences)."""
+        if not raw_text:
+            return None
+        candidate = raw_text.strip()
+        fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", candidate, flags=re.DOTALL)
+        if fence:
+            candidate = fence.group(1)
+        else:
+            start = candidate.find("{")
+            end = candidate.rfind("}")
+            if start != -1 and end > start:
+                candidate = candidate[start:end + 1]
+        try:
+            parsed = json.loads(candidate)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
     def synthesize_strategic_x_intelligence(
         self,
         topic: str = "Irish Help to Buy and First Home scheme price caps",
         county: Optional[str] = None
     ) -> GrokStrategicIntelligence:
-        """Core xAI Intelligence Engine:
-        
-        1. Analyzes real-time conversations, comments, and community groups on X.
-        2. Filters out viral rage to isolate high-utility buyer friction and unmet needs.
-        3. Generates actionable forward-looking communication hooks and educational threads for HomePilot bots.
-        4. Classifies human validation requirements under the 3 R's (Role, Rule, Route) before bots communicate.
+        """Core xAI Intelligence Engine powered by xAI Responses API (`/v1/responses`) with
+        native `x_search` live tool grounding.
+
+        Guarantees:
+        1. Searches real live X posts via `tools: [{"type": "x_search"}]` — NEVER hallucinates posts or quotes.
+        2. Extracts verified `x.com/.../status/...` URLs from Responses API `url_citation` annotations.
+        3. If no verified X posts are returned, explicitly reports `verified_posts_found=False` and empty
+           `source_posts` instead of fabricating quotes or returning hardcoded pain points.
+        4. Never asserts statutory ceilings from memory (defers to verified statutory benchmarks).
         """
         # Enforce budget guard
         if self.budget_tracker:
-            allowed, msg = self.budget_tracker.can_consume_xai(estimated_cost_usd=0.009)
+            allowed, msg = self.budget_tracker.can_consume_xai(estimated_cost_usd=0.012)
             if not allowed:
                 return GrokStrategicIntelligence(
                     topic=topic,
                     analysis=f"Analysis blocked by budget governor: {msg}",
-                    buyer_pain_points=["Budget ceiling reached"],
-                    proposed_bot_communications=["Halt automated bot generation until next cycle"],
-                    homepilot_product_alignment=["Budget Governor"],
+                    verified_posts_found=False,
+                    source_posts=[],
+                    buyer_pain_points=[],
+                    proposed_bot_communications=[],
+                    homepilot_product_alignment=[],
                     requires_human_validation=True,
-                    validation_rationale="Budget limit reached"
+                    validation_rationale="Budget limit reached",
+                    error=msg
                 )
 
         if self.is_configured():
             try:
                 system_prompt = (
                     "You are the Strategic Intelligence & Social Discourse Engine for HomePilot (Irish Homeownership OS).\n"
-                    "Your primary focus is the X (Twitter) platform: comments, quote-tweets, questions, and community sentiment.\n"
-                    "Filter out political rage and noise to extract HIGH-UTILITY market intelligence.\n\n"
-                    "You must deliver:\n"
-                    "1. Real-time Buyer Discourse & Friction Points (what buyers are struggling with right now on X).\n"
-                    "2. Future Bot Communication Hooks (specific educational angles, myth-busters, or campaign threads HomePilot bots could post).\n"
-                    "3. HomePilot Product Alignment (how this connects to the Borrowing Power Estimator, Buffer Calculator, or Scenario Simulator).\n"
-                    "4. Human Validation Gate: Specify whether proposed communications can be autonomously dispatched or require 2-person human operator approval under the 3 R's (Role, Rule, Route)."
+                    "You MUST use the native `x_search` tool to search real, live posts on X (Twitter) about Irish housing.\n\n"
+                    "STRICT GROUNDING RULES (ZERO HALLUCINATION):\n"
+                    "1. ONLY summarize, quote, or reference X posts actually returned by `x_search`.\n"
+                    "2. NEVER invent quotes, handles, statistics, or statutory price ceilings from memory.\n"
+                    "3. Do NOT guess Irish county First Home Scheme caps or Help to Buy limits — only mention a figure if a retrieved X post explicitly states it, and label it as a user claim on X.\n"
+                    "4. If `x_search` returns no relevant Irish housing posts for this query, explicitly state that no verified X posts were found and return empty lists.\n\n"
+                    "Return ONLY a valid JSON object with these exact keys:\n"
+                    "{\n"
+                    '  "analysis": "Concise synthesis grounded strictly in the retrieved X posts (or stating none were found).",\n'
+                    '  "buyer_pain_points": ["Pain point grounded in retrieved X posts..."],\n'
+                    '  "proposed_bot_communications": ["Educational hook responding directly to the retrieved X posts..."],\n'
+                    '  "homepilot_product_alignment": ["Relevant HomePilot tool/feature..."]\n'
+                    "}"
                 )
-                user_prompt = f"Topic: '{topic}'" + (f" (Focus County: {county})" if county else "") + "\nSynthesize real-time X discourse and forward bot communications."
+                county_clause = f" in County {county}, Ireland" if county else " in Ireland"
+                user_prompt = (
+                    f"Use x_search to find real X posts about: '{topic}'{county_clause}. "
+                    "Filter out unrelated noise and return the grounded JSON synthesis."
+                )
 
                 headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
                 payload = {
                     "model": self.model,
-                    "messages": [
+                    "input": [
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt}
                     ],
-                    "temperature": 0.25
+                    "tools": [{"type": "x_search"}],
+                    "temperature": 0.1
                 }
-                res = self.client.post(f"{self.base_url}/chat/completions", json=payload, headers=headers)
+                res = self.client.post(f"{self.base_url}/responses", json=payload, headers=headers)
                 res.raise_for_status()
                 data = res.json()
-                content = data["choices"][0]["message"]["content"]
-                usage = data.get("usage", {})
-                p_tokens = usage.get("prompt_tokens", 0)
-                c_tokens = usage.get("completion_tokens", 0)
+
+                raw_text, source_posts = self._extract_x_citations_from_responses_payload(data)
+                usage = data.get("usage", {}) or {}
+                p_tokens = usage.get("input_tokens", usage.get("prompt_tokens", 0))
+                c_tokens = usage.get("output_tokens", usage.get("completion_tokens", 0))
                 cost = (p_tokens * 0.000002) + (c_tokens * 0.00001)
 
                 if self.budget_tracker:
@@ -348,48 +437,127 @@ class GrokService:
                         doc_id=f"x_strat_{topic[:30]}"
                     )
 
+                parsed = self._parse_structured_x_json(raw_text)
+                verified_found = len(source_posts) > 0
+
+                if not verified_found:
+                    return GrokStrategicIntelligence(
+                        topic=topic,
+                        analysis=(
+                            f"No verified live X posts were returned by xAI x_search for '{topic}'"
+                            + (f" (county: {county})" if county else "")
+                            + ". Refusing to fabricate quotes or ungrounded social commentary."
+                        ),
+                        verified_posts_found=False,
+                        source_posts=[],
+                        buyer_pain_points=[],
+                        proposed_bot_communications=[],
+                        homepilot_product_alignment=[],
+                        requires_human_validation=True,
+                        validation_rationale="No verified X posts found; do not use as social evidence.",
+                        search_method="xai_responses_x_search",
+                        simulated=False,
+                        prompt_tokens=p_tokens,
+                        completion_tokens=c_tokens,
+                        cost_usd=round(cost, 6)
+                    )
+
+                analysis_text = (
+                    str(parsed.get("analysis")).strip()
+                    if parsed and parsed.get("analysis")
+                    else raw_text
+                )
+                pain_points = (
+                    [str(x) for x in parsed.get("buyer_pain_points", []) if x]
+                    if parsed else []
+                )
+                bot_comms = (
+                    [str(x) for x in parsed.get("proposed_bot_communications", []) if x]
+                    if parsed else []
+                )
+                product_align = (
+                    [str(x) for x in parsed.get("homepilot_product_alignment", []) if x]
+                    if parsed else []
+                )
+
                 return GrokStrategicIntelligence(
                     topic=topic,
-                    analysis=content,
-                    buyer_pain_points=[
-                        "Mortgage approval timeline mismatch with Help to Buy approval",
-                        "Regional price caps out of sync with developer phase pricing",
-                        "Unexpected conveyancing delays and closing fee liquidity traps"
-                    ],
-                    proposed_bot_communications=[
-                        "Thread: Parallel Mortgage Approval & HTB Claim Step-by-Step",
-                        "Visual: Actual Commuter Asking Prices vs First Home Scheme Regional Caps",
-                        "Mythbuster: The €30k HTB is a direct rebate, not cash in hand"
-                    ],
-                    homepilot_product_alignment=[
-                        "HomePilot Total Acquisition Cost Buffer Calculator",
-                        "First Home Scheme Regional Price Cap Comparison Tool",
-                        "Mortgage In-Principle Validity Tracker"
-                    ],
+                    analysis=analysis_text,
+                    verified_posts_found=True,
+                    source_posts=source_posts,
+                    buyer_pain_points=pain_points,
+                    proposed_bot_communications=bot_comms,
+                    homepilot_product_alignment=product_align,
                     requires_human_validation=True,
-                    validation_rationale="Public-facing campaign and policy interpretations require 2-person operator validation under 3 R's rule B-04.",
+                    validation_rationale=(
+                        f"Grounded in {len(source_posts)} verified X post citation(s). "
+                        "Public-facing campaign and policy interpretations still require 2-person operator validation under 3 R's rule B-04."
+                    ),
+                    search_method="xai_responses_x_search",
+                    simulated=False,
                     prompt_tokens=p_tokens,
                     completion_tokens=c_tokens,
                     cost_usd=round(cost, 6)
                 )
             except Exception as e:
-                logger.error(f"xAI Strategic synthesis failed: {e}. Falling back to simulation.")
+                logger.error(f"xAI Responses API x_search failed: {e}")
+                return GrokStrategicIntelligence(
+                    topic=topic,
+                    analysis=(
+                        f"Live xAI X-search failed for '{topic}': {e}. "
+                        "Fail-closed mode is active — no simulated or fabricated X posts were returned."
+                    ),
+                    verified_posts_found=False,
+                    source_posts=[],
+                    buyer_pain_points=[],
+                    proposed_bot_communications=[],
+                    homepilot_product_alignment=[],
+                    requires_human_validation=True,
+                    validation_rationale="xAI live X-search unavailable; do not cite as social evidence.",
+                    search_method="xai_responses_x_search",
+                    simulated=False,
+                    error=str(e)
+                )
 
-        # Fallback simulation
+        # Unconfigured: fail closed in production, explicit unconfigured response otherwise
+        is_production = (
+            os.getenv("PYTHON_ENV", "").lower() == "production"
+            or os.getenv("ENVIRONMENT", "").lower() == "production"
+            or os.getenv("RENDER", "").lower() == "true"
+        )
+        in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+        if is_production or not in_pytest:
+            return GrokStrategicIntelligence(
+                topic=topic,
+                analysis=(
+                    "XAI_API_KEY is not configured. Live X-platform search via xAI Responses API "
+                    "cannot run and will not return fabricated quotes or simulated X posts."
+                ),
+                verified_posts_found=False,
+                source_posts=[],
+                buyer_pain_points=[],
+                proposed_bot_communications=[],
+                homepilot_product_alignment=[],
+                requires_human_validation=True,
+                validation_rationale="XAI_API_KEY missing; live X search unavailable.",
+                search_method="unconfigured",
+                simulated=False,
+                error="XAI_API_KEY not configured."
+            )
+
+        # Offline unit-test simulation only (under PYTEST_CURRENT_TEST)
         return GrokStrategicIntelligence(
             topic=topic,
             analysis=(
-                f"Simulated Strategic X Intelligence for '{topic}': Discussions reveal intense buyer frustration "
-                "with regional price caps in commuter counties and conveyancing lags. HomePilot bots can offer "
-                "timely educational content on closing fee readiness."
+                f"Test-mode simulated X intelligence for '{topic}' (no live X posts queried; PYTEST_CURRENT_TEST active)."
             ),
+            verified_posts_found=False,
+            source_posts=[],
             buyer_pain_points=[
-                "Mortgage approval timeline mismatch with Help to Buy approval",
-                "Regional price caps out of sync with developer phase pricing"
+                "Test fixture: Mortgage approval timeline coordination with Help to Buy application"
             ],
             proposed_bot_communications=[
-                "Educational Thread: Parallel Mortgage Approval & HTB Claim Step-by-Step",
-                "Mythbuster: The €30k HTB is a direct tax rebate, not cash in hand"
+                "Test fixture: Parallel Mortgage Approval & Help to Buy Claim Checklist"
             ],
             homepilot_product_alignment=[
                 "HomePilot Total Acquisition Cost Buffer Calculator",
@@ -397,7 +565,9 @@ class GrokService:
             ],
             requires_human_validation=True,
             validation_rationale="Operator validation required under 3 R's rule B-04 before bots post strategic advice.",
-            prompt_tokens=300,
-            completion_tokens=150,
-            cost_usd=0.0021
+            search_method="pytest_simulation",
+            simulated=True,
+            prompt_tokens=0,
+            completion_tokens=0,
+            cost_usd=0.0
         )

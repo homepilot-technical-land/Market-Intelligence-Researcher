@@ -15,15 +15,29 @@ class AbstentionGate:
     MIN_CONFIDENCE_THRESHOLD = 0.85
 
     # Known statutory parameter ranges in Ireland
+    # Note: help_to_buy_maximum upper bound is dynamically refreshed from StatutoryBenchmarkSyncService
     DOMAIN_BOUNDS = {
         "ltv_ratio": (0.10, 0.95),                     # Min 10%, Max 95%
         "lti_ratio": (1.00, 4.75),                     # Central Bank baseline 4.0x, max exemption 4.75x
         "lahl_interest_rate": (1.00, 10.00),           # LAHL rates historically 2.0% - 4.5%
         "grant_vacant_refurbishment": (0, 50000.0),    # Vacant property ceiling €50k
         "grant_derelict_topup": (0, 70000.0),          # Derelict top-up ceiling €70k
-        "help_to_buy_maximum": (0, 30000.0),           # HTB statutory ceiling €30k
+        "help_to_buy_maximum": (0, 35000.0),           # Dynamically resolved via StatutoryBenchmarkSyncService
         "first_home_equity_maximum": (0.0, 0.30)       # First Home Scheme max equity share 30%
     }
+
+    @classmethod
+    def _get_dynamic_bounds(cls, pred_key: str) -> Optional[Tuple[float, float]]:
+        if pred_key == "help_to_buy_maximum":
+            try:
+                from src.intelligence.statutory_sync import StatutoryBenchmarkSyncService
+                htb = StatutoryBenchmarkSyncService().get_htb_rules()
+                live_max = htb.get("current_max_relief_eur")
+                if isinstance(live_max, (int, float)) and live_max > 0:
+                    return (0.0, float(live_max))
+            except Exception:
+                pass
+        return cls.DOMAIN_BOUNDS.get(pred_key)
 
     @classmethod
     def evaluate_claim(
@@ -43,9 +57,10 @@ class AbstentionGate:
 
         # 2. Domain Bounds Gate
         pred_key = predicate.lower().strip()
+        bounds = cls._get_dynamic_bounds(pred_key)
 
-        if pred_key in cls.DOMAIN_BOUNDS:
-            min_val, max_val = cls.DOMAIN_BOUNDS[pred_key]
+        if bounds is not None:
+            min_val, max_val = bounds
             try:
                 num_val = float(value)
                 if not (min_val <= num_val <= max_val):

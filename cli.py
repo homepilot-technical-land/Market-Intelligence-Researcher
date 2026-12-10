@@ -104,6 +104,14 @@ def main():
     op_review_parser.add_argument("--operator", default="operator_1", help="Operator identity signing off")
     op_review_parser.add_argument("--notes", default="Verified by human operator", help="Operator notes")
 
+    # Command: sync-statutory-benchmarks (Biweekly/Monthly Official Website Verification)
+    stat_parser = subparsers.add_parser(
+        "sync-statutory-benchmarks",
+        help="Verify and sync official FHS price ceilings (firsthomescheme.ie) and HTB limits (revenue.ie)"
+    )
+    stat_parser.add_argument("--force", action="store_true", help="Force live scrape even if within the biweekly/monthly freshness window")
+    stat_parser.add_argument("--interval-days", type=int, default=None, help="Override verification interval in days (default: 14 biweekly, or 30 monthly)")
+
     # Phase 5 Command: run-daemon (Autonomous 24/7 Scheduling Supervisor)
     daemon_parser = subparsers.add_parser("run-daemon", help="Run the autonomous production scheduling daemon")
     daemon_parser.add_argument("--once", action="store_true", help="Execute one complete cycle and exit (for testing/verification)")
@@ -519,6 +527,20 @@ def main():
                 reason=args.notes
             )
             print(f"\n[REJECTED]: Asset {rejected.asset_id} marked as '{rejected.review_status}'.")
+
+    elif args.command == "sync-statutory-benchmarks":
+        from src.intelligence.statutory_sync import StatutoryBenchmarkSyncService
+        svc = StatutoryBenchmarkSyncService(
+            repository=pipeline.repo,
+            connector=pipeline.connector,
+            interval_days=args.interval_days
+        )
+        res = svc.sync_if_due(force=args.force, interval_days=args.interval_days)
+        print("\n=== Statutory Benchmark Verification Result ===")
+        display = {k: v for k, v in res.items() if k != "snapshot"}
+        print(json.dumps(display, indent=2))
+        if not res.get("success"):
+            sys.exit(1)
 
     elif args.command == "run-daemon":
         if args.require_db and not pipeline.repo._connected:

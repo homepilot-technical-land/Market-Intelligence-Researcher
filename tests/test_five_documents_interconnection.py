@@ -169,7 +169,12 @@ def test_sequences_a_b_c_d_e_end_to_end_closed_loop():
     assert any("MESH_DISPATCHED" in a for a in alerts)
 
     # Sequence D: Zero-Token Fast-Path Extraction from Exa Highlights
-    exa_res = daemon.exa_connector.search(query="Help to Buy and Croi Conaithe limits", num_results=1)
+    exa_res = daemon.exa_connector.search(
+        query="Revenue Help to Buy maximum relief up to €35,000 purchase price cap €500,000",
+        include_domains=["revenue.ie"],
+        num_results=2,
+        contents={"highlights": {"numSentences": 4}}
+    )
     fast_claims = claim_engine.extract_claims_from_exa_highlights(exa_res)
     assert len(fast_claims) >= 1
     assert all(c.provenance_chain.get("hmac_signature") for c in fast_claims)

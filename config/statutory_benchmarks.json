@@ -1,0 +1,217 @@
+{
+  "schema_version": "2.0",
+  "canonical_id": "statutory_benchmarks_ie_current",
+  "verification_mode": "live_official_scrape",
+  "sync_interval_days": 14,
+  "last_verified_at": "2026-12-10T21:59:19.408579+00:00",
+  "next_sync_due_at": "2026-12-24T21:59:19.408579+00:00",
+  "first_home_scheme": {
+    "source_url": "https://www.firsthomescheme.ie/about-the-scheme/property-price-ceilings/",
+    "authority_count": 33,
+    "authorities": {
+      "Carlow County": {
+        "house": 375000,
+        "apartment": 375000,
+        "self_build": 375000
+      },
+      "Cavan County": {
+        "house": 375000,
+        "apartment": 375000,
+        "self_build": 375000
+      },
+      "Clare County": {
+        "house": 400000,
+        "apartment": 400000,
+        "self_build": 400000
+      },
+      "Cork City": {
+        "house": 500000,
+        "apartment": 500000,
+        "self_build": 500000
+      },
+      "Cork County": {
+        "house": 450000,
+        "apartment": 450000,
+        "self_build": 450000
+      },
+      "Donegal County": {
+        "house": 400000,
+        "apartment": 400000,
+        "self_build": 400000
+      },
+      "Dublin City": {
+        "house": 500000,
+        "apartment": 500000,
+        "self_build": 500000
+      },
+      "Dún Laoghaire-Rathdown": {
+        "house": 500000,
+        "apartment": 500000,
+        "self_build": 500000
+      },
+      "Fingal": {
+        "house": 500000,
+        "apartment": 500000,
+        "self_build": 500000
+      },
+      "Galway City": {
+        "house": 475000,
+        "apartment": 475000,
+        "self_build": 475000
+      },
+      "Galway County": {
+        "house": 450000,
+        "apartment": 450000,
+        "self_build": 450000
+      },
+      "Kerry County": {
+        "house": 425000,
+        "apartment": 425000,
+        "self_build": 425000
+      },
+      "Kildare County": {
+        "house": 475000,
+        "apartment": 475000,
+        "self_build": 475000
+      },
+      "Kilkenny County": {
+        "house": 400000,
+        "apartment": 400000,
+        "self_build": 400000
+      },
+      "Laois County": {
+        "house": 400000,
+        "apartment": 400000,
+        "self_build": 400000
+      },
+      "Leitrim County": {
+        "house": 400000,
+        "apartment": 400000,
+        "self_build": 400000
+      },
+      "Limerick City": {
+        "house": 450000,
+        "apartment": 450000,
+        "self_build": 450000
+      },
+      "Limerick County": {
+        "house": 450000,
+        "apartment": 450000,
+        "self_build": 450000
+      },
+      "Longford County": {
+        "house": 375000,
+        "apartment": 375000,
+        "self_build": 375000
+      },
+      "Louth County": {
+        "house": 425000,
+        "apartment": 425000,
+        "self_build": 425000
+      },
+      "Mayo County": {
+        "house": 425000,
+        "apartment": 425000,
+        "self_build": 425000
+      },
+      "Meath County": {
+        "house": 475000,
+        "apartment": 475000,
+        "self_build": 475000
+      },
+      "Monaghan County": {
+        "house": 375000,
+        "apartment": 375000,
+        "self_build": 375000
+      },
+      "Offaly County": {
+        "house": 375000,
+        "apartment": 375000,
+        "self_build": 375000
+      },
+      "Roscommon County": {
+        "house": 400000,
+        "apartment": 400000,
+        "self_build": 400000
+      },
+      "Sligo County": {
+        "house": 400000,
+        "apartment": 400000,
+        "self_build": 400000
+      },
+      "South Dublin": {
+        "house": 500000,
+        "apartment": 500000,
+        "self_build": 500000
+      },
+      "Tipperary County": {
+        "house": 375000,
+        "apartment": 375000,
+        "self_build": 375000
+      },
+      "Waterford City": {
+        "house": 400000,
+        "apartment": 450000,
+        "self_build": 400000
+      },
+      "Waterford County": {
+        "house": 400000,
+        "apartment": 450000,
+        "self_build": 400000
+      },
+      "Westmeath County": {
+        "house": 400000,
+        "apartment": 400000,
+        "self_build": 400000
+      },
+      "Wexford County": {
+        "house": 400000,
+        "apartment": 400000,
+        "self_build": 400000
+      },
+      "Wicklow County": {
+        "house": 500000,
+        "apartment": 500000,
+        "self_build": 500000
+      }
+    }
+  },
+  "help_to_buy": {
+    "source_urls": [
+      "https://www.revenue.ie/en/property/help-to-buy-incentive/how-much-can-you-claim.aspx",
+      "https://www.revenue.ie/en/property/help-to-buy-incentive/who-can-claim-htb.aspx"
+    ],
+    "current_max_relief_eur": 35000,
+    "prior_max_relief_eur": 30000,
+    "effective_from": "2026-10-07",
+    "effective_until": "2029-12-31",
+    "active_tier_label": "further enhanced relief",
+    "percent_of_purchase_price": 10,
+    "tax_lookback_years": 4,
+    "purchase_price_cap_eur": 500000,
+    "min_ltv_percent": 70,
+    "residency_years": 5,
+    "tiers": [
+      {
+        "label": "relief",
+        "max_relief_eur": 20000,
+        "effective_from": "2017-01-01",
+        "effective_until": "2020-07-22"
+      },
+      {
+        "label": "enhanced relief",
+        "max_relief_eur": 30000,
+        "effective_from": "2020-07-23",
+        "effective_until": "2026-10-06"
+      },
+      {
+        "label": "further enhanced relief",
+        "max_relief_eur": 35000,
+        "effective_from": "2026-10-07",
+        "effective_until": "2029-12-31"
+      }
+    ]
+  },
+  "last_change_detected_at": "2026-12-10T21:59:19.408579+00:00",
+  "last_changes": []
+}

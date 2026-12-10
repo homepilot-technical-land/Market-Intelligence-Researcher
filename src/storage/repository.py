@@ -214,6 +214,15 @@ class IntelligenceRepository:
             })
         return ExtractedDocument(**hydrated)
 
+    def get_document(self, doc_id: str) -> Optional[ExtractedDocument]:
+        """Retrieves an extracted document by doc_id, hydrating compressed markdown."""
+        if self._connected and self.db_manager.db is not None:
+            doc = self.db_manager.db.documents.find_one({"doc_id": doc_id})
+            if doc:
+                return self._hydrate_document(doc)
+        data = self._store["documents"].get(doc_id)
+        return self._hydrate_document(data) if data else None
+
     def get_latest_document_by_url(self, url: str) -> Optional[ExtractedDocument]:
         if self._connected and self.db_manager.db is not None:
             doc = self.db_manager.db.documents.find_one({"url": url, "is_active": True}, sort=[("version", -1)])
@@ -253,6 +262,28 @@ class IntelligenceRepository:
                 return ResearchObjective(**doc)
         data = self._store["research_objectives"].get(objective_id)
         return ResearchObjective(**data) if data else None
+
+    def list_research_objectives(
+        self,
+        limit: int = 20,
+        active_only: bool = False
+    ) -> List[ResearchObjective]:
+        """Lists research objectives / knowledge gaps sorted newest-first."""
+        if self._connected and self.db_manager.db is not None:
+            query = {"active": True} if active_only else {}
+            cursor = self.db_manager.db.research_objectives.find(query).sort("_id", -1).limit(limit)
+            results = []
+            for doc in cursor:
+                doc.pop("_id", None)
+                try:
+                    results.append(ResearchObjective(**doc))
+                except Exception as e:
+                    logger.warning(f"Skipping malformed research_objective document: {e}")
+            return results
+        items = list(reversed(list(self._store["research_objectives"].values())))
+        if active_only:
+            items = [i for i in items if i.get("active", True)]
+        return [ResearchObjective(**v) for v in items[:limit]]
 
     def record_research_run(self, run: ResearchRun) -> bool:
         data = run.model_dump()
@@ -299,7 +330,11 @@ class IntelligenceRepository:
     def add_evidence(self, evidence: SourceEvidence) -> bool:
         data = evidence.model_dump()
         if self._connected and self.db_manager.db is not None:
-            self.db_manager.db.evidence_records.insert_one(data)
+            self.db_manager.db.evidence_records.update_one(
+                {"evidence_id": evidence.evidence_id},
+                {"$set": data},
+                upsert=True
+            )
         self._store["evidence_records"][evidence.evidence_id] = data
         return True
 
@@ -313,14 +348,94 @@ class IntelligenceRepository:
         return SourceEvidence(**data) if data else None
 
     def list_evidence(self, limit: int = 100) -> List[SourceEvidence]:
+        """Lists evidence records newest-first so newly written records appear immediately."""
         if self._connected and self.db_manager.db is not None:
-            cursor = self.db_manager.db.evidence_records.find().limit(limit)
+            cursor = self.db_manager.db.evidence_records.find().sort("_id", -1).limit(limit)
             results = []
             for doc in cursor:
                 doc.pop("_id", None)
                 results.append(SourceEvidence(**doc))
             return results
-        return [SourceEvidence(**v) for v in list(self._store["evidence_records"].values())[:limit]]
+        items = list(reversed(list(self._store["evidence_records"].values())))
+        return [SourceEvidence(**v) for v in items[:limit]]
+
+    def search_evidence(self, query: str, limit: int = 5) -> List[SourceEvidence]:
+        """Searches evidence_records by tokenized query matching across claim, verbatim_quote,
+        doc_id, source_url, and evidence_id. Ranks by relevance + recency and deduplicates
+        identical claims. Returns [] when no records match a non-empty query."""
+        raw_query = (query or "").strip()
+        if not raw_query:
+            return self.list_evidence(limit=limit)
+
+        stop_words = {
+            "the", "and", "for", "of", "in", "to", "a", "an", "is", "are", "was", "were",
+            "on", "with", "about", "what", "how", "when", "where", "who", "do", "does",
+            "ireland", "irish", "by", "at", "from", "or", "as", "be", "it", "this", "that"
+        }
+        raw_tokens = re.findall(r"[a-z0-9_€]+", raw_query.lower())
+        tokens = [t for t in raw_tokens if len(t) >= 2 and t not in stop_words]
+        if not tokens:
+            tokens = [t for t in raw_tokens if len(t) >= 2]
+        if not tokens:
+            return self.list_evidence(limit=limit)
+
+        candidates: List[Dict[str, Any]] = []
+        if self._connected and self.db_manager.db is not None:
+            or_clauses = []
+            for tok in tokens[:8]:
+                escaped = re.escape(tok)
+                for field in ("claim", "verbatim_quote", "doc_id", "source_url", "evidence_id"):
+                    or_clauses.append({field: {"$regex": escaped, "$options": "i"}})
+            cursor = (
+                self.db_manager.db.evidence_records
+                .find({"$or": or_clauses})
+                .sort("_id", -1)
+                .limit(max(limit * 10, 50))
+            )
+            for doc in cursor:
+                doc.pop("_id", None)
+                candidates.append(doc)
+        else:
+            candidates = list(reversed(list(self._store["evidence_records"].values())))
+
+        phrase_lower = raw_query.lower()
+        scored: List[tuple] = []
+        seen_signatures = set()
+
+        for recency_idx, doc in enumerate(candidates):
+            haystack = " ".join([
+                str(doc.get("evidence_id", "")),
+                str(doc.get("doc_id", "")),
+                str(doc.get("claim", "")),
+                str(doc.get("verbatim_quote", "")),
+                str(doc.get("source_url", "")),
+            ]).lower()
+
+            matched_tokens = sum(1 for tok in tokens if tok in haystack)
+            if matched_tokens == 0:
+                continue
+
+            # Deduplicate identical seeded records (same doc_id + claim + verbatim_quote)
+            sig = (
+                str(doc.get("doc_id", "")).strip().lower(),
+                str(doc.get("claim", "")).strip().lower(),
+                str(doc.get("verbatim_quote", "")).strip().lower(),
+            )
+            if sig in seen_signatures:
+                continue
+            seen_signatures.add(sig)
+
+            score = matched_tokens * 3.0
+            if phrase_lower in haystack:
+                score += 10.0
+            if any(tok == str(doc.get("doc_id", "")).lower() or tok == str(doc.get("evidence_id", "")).lower() for tok in tokens):
+                score += 15.0
+            # Tie-break toward newer records (smaller recency_idx)
+            recency_bonus = max(0.0, 1.0 - (recency_idx * 0.01))
+            scored.append((score + recency_bonus, doc))
+
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [SourceEvidence(**doc) for _, doc in scored[:limit]]
 
     # --- 11. campaign_opportunities ---
     def save_campaign(self, campaign: CampaignOpportunity) -> bool:
@@ -827,6 +942,116 @@ class IntelligenceRepository:
             )
         self._store.setdefault("exa_cache", {})[query_hash] = record
         return True
+
+    # --- 23. Statutory Benchmarks (Biweekly/Monthly Official Verification Store) ---
+    def save_statutory_benchmarks(self, snapshot: Dict[str, Any]) -> bool:
+        """Upserts the canonical Irish statutory housing benchmarks snapshot into MongoDB
+        (canonical_entities collection) and memory store."""
+        record = {
+            **snapshot,
+            "canonical_id": "statutory_benchmarks_ie_current",
+            "entity_type": "statutory_benchmark_snapshot",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if self._connected and self.db_manager.db is not None:
+            self.db_manager.db.canonical_entities.update_one(
+                {"canonical_id": "statutory_benchmarks_ie_current"},
+                {"$set": record},
+                upsert=True
+            )
+        self._store.setdefault("canonical_entities", {})["statutory_benchmarks_ie_current"] = record
+        return True
+
+    def get_statutory_benchmarks(self) -> Optional[Dict[str, Any]]:
+        """Retrieves the canonical Irish statutory housing benchmarks snapshot."""
+        if self._connected and self.db_manager.db is not None:
+            doc = self.db_manager.db.canonical_entities.find_one(
+                {"canonical_id": "statutory_benchmarks_ie_current"}
+            )
+            if doc:
+                doc.pop("_id", None)
+                return doc
+        return self._store.get("canonical_entities", {}).get("statutory_benchmarks_ie_current")
+
+    # --- 24. Persisted Daily Briefings ---
+    def save_daily_briefing(self, briefing_data: Dict[str, Any]) -> bool:
+        """Persists a generated daily intelligence briefing to MongoDB so readers see
+        the exact latest briefing across restarts."""
+        briefing_id = briefing_data.get("briefing_id") or f"brief_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+        record = {
+            **briefing_data,
+            "briefing_id": briefing_id,
+            "insight_id": briefing_id,
+            "record_type": "daily_briefing",
+            "saved_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if self._connected and self.db_manager.db is not None:
+            self.db_manager.db.intelligence_findings.update_one(
+                {"briefing_id": briefing_id},
+                {"$set": record},
+                upsert=True
+            )
+        self._store.setdefault("daily_briefings", {})[briefing_id] = record
+        return True
+
+    def get_latest_daily_briefing(self, county_focus: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Retrieves the most recently persisted daily briefing (optionally filtered by county)."""
+        if self._connected and self.db_manager.db is not None:
+            query: Dict[str, Any] = {"record_type": "daily_briefing"}
+            if county_focus:
+                query["county_focus"] = {"$regex": f"^{re.escape(county_focus.strip())}$", "$options": "i"}
+            doc = self.db_manager.db.intelligence_findings.find_one(query, sort=[("saved_at", -1)])
+            if doc:
+                doc.pop("_id", None)
+                return doc
+        items = list(self._store.get("daily_briefings", {}).values())
+        if county_focus:
+            items = [i for i in items if str(i.get("county_focus", "")).lower() == county_focus.strip().lower()]
+        if not items:
+            return None
+        items.sort(key=lambda x: x.get("saved_at", ""), reverse=True)
+        return items[0]
+
+    # --- 25. Hygiene / Test Record Cleanup ---
+    def delete_records_by_ids(
+        self,
+        doc_ids: Optional[List[str]] = None,
+        objective_ids: Optional[List[str]] = None,
+    ) -> Dict[str, int]:
+        """Deletes specified research documents (plus linked evidence/findings) and research objectives."""
+        deleted = {
+            "documents": 0,
+            "document_versions": 0,
+            "evidence_records": 0,
+            "intelligence_findings": 0,
+            "research_objectives": 0,
+        }
+        doc_ids = [d for d in (doc_ids or []) if d]
+        objective_ids = [o for o in (objective_ids or []) if o]
+
+        if self._connected and self.db_manager.db is not None:
+            if doc_ids:
+                deleted["documents"] += self.db_manager.db.documents.delete_many({"doc_id": {"$in": doc_ids}}).deleted_count
+                deleted["document_versions"] += self.db_manager.db.document_versions.delete_many({"doc_id": {"$in": doc_ids}}).deleted_count
+                deleted["evidence_records"] += self.db_manager.db.evidence_records.delete_many({"doc_id": {"$in": doc_ids}}).deleted_count
+                deleted["intelligence_findings"] += self.db_manager.db.intelligence_findings.delete_many(
+                    {"$or": [{"doc_id": {"$in": doc_ids}}, {"insight_id": {"$in": [f"ins_{d}" for d in doc_ids]}}]}
+                ).deleted_count
+            if objective_ids:
+                deleted["research_objectives"] += self.db_manager.db.research_objectives.delete_many(
+                    {"objective_id": {"$in": objective_ids}}
+                ).deleted_count
+
+        # Mirror deletion in in-memory store
+        for did in doc_ids:
+            self._store.get("documents", {}).pop(did, None)
+            self._store.get("intelligence_findings", {}).pop(f"ins_{did}", None)
+            for k in [k for k, v in list(self._store.get("evidence_records", {}).items()) if v.get("doc_id") == did]:
+                self._store["evidence_records"].pop(k, None)
+        for oid in objective_ids:
+            self._store.get("research_objectives", {}).pop(oid, None)
+
+        return deleted
 
     def get_storage_efficiency_stats(self) -> Dict[str, Any]:
         """Returns Atlas M0 Free Tier storage compression, cache efficiency & policy retention stats."""

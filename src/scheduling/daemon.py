@@ -21,6 +21,7 @@ from src.intelligence.daily_briefing import DailyBriefingGenerator
 from src.intelligence.opportunity_engine import ResearchOpportunityEngine
 from src.intelligence.claim_engine import ClaimEvidenceEngine
 from src.intelligence.grok_service import GrokService
+from src.intelligence.statutory_sync import StatutoryBenchmarkSyncService
 from src.connectors.exa_connector import ExaConnector
 from src.coordination.mesh_director import MeshDirector
 from src.observability.posthog_client import PostHogTelemetry
@@ -55,6 +56,10 @@ class ProductionSchedulerDaemon:
             mesh_director=self.mesh_director
         )
         self.grok_service = GrokService(mesh_director=self.mesh_director)
+        self.statutory_sync = StatutoryBenchmarkSyncService(
+            repository=self.repo,
+            connector=self.pipeline.connector
+        )
         self.running = False
         self.last_briefing_time: Optional[datetime] = None
         self.last_cadence_run: Optional[datetime] = None
@@ -62,6 +67,7 @@ class ProductionSchedulerDaemon:
         self.last_opportunity_run: Optional[datetime] = None
         self.last_mesh_cycle_run: Optional[datetime] = None
         self.last_horizon_radar_run: Optional[datetime] = None
+        self.last_statutory_sync_run: Optional[datetime] = None
 
     def execute_daily_briefing_job(
         self,
@@ -388,9 +394,33 @@ class ProductionSchedulerDaemon:
             logger.error(f"Error in horizon canary radar job: {e}")
             return {"status": "failed", "error": str(e)}
 
+    def execute_statutory_benchmark_sync_job(self, force: bool = False) -> Dict[str, Any]:
+        """Job 7: Biweekly/Monthly Official Statutory Benchmark Verification & Sync.
+        Checks firsthomescheme.ie and revenue.ie on the configured cadence
+        (STATUTORY_SYNC_INTERVAL_DAYS, default 14 days / biweekly; 30 for monthly).
+        Costs 0 Firecrawl credits when stored benchmarks are still fresh."""
+        logger.info(f"Checking official Irish statutory benchmarks (interval={self.statutory_sync.interval_days}d, force={force})...")
+        try:
+            res = self.statutory_sync.sync_if_due(force=force)
+            self.last_statutory_sync_run = datetime.now(timezone.utc)
+            return {
+                "status": "success" if res.get("success") else "failed",
+                "synced": res.get("synced", False),
+                "changes_detected_count": res.get("changes_detected_count", 0),
+                "authority_count": res.get("authority_count") or res.get("staleness", {}).get("authority_count"),
+                "htb_max_relief_eur": res.get("htb_max_relief_eur") or res.get("staleness", {}).get("htb_max_relief_eur"),
+                "next_sync_due_at": res.get("next_sync_due_at") or res.get("staleness", {}).get("next_sync_due_at"),
+                "reason": res.get("reason") or res.get("error"),
+                "time": self.last_statutory_sync_run.isoformat()
+            }
+        except Exception as e:
+            logger.error(f"Error in statutory benchmark sync job: {e}")
+            return {"status": "failed", "error": str(e)}
+
     def run_all_cycle_once(self, max_sources: Optional[int] = 2) -> Dict[str, Any]:
-        """Executes one full cycle of all 6 jobs (used for testing and CLI on-demand runs)."""
+        """Executes one full cycle of all 7 jobs (used for testing and CLI on-demand runs)."""
         logger.info("Running single complete daemon operational cycle...")
+        s_res = self.execute_statutory_benchmark_sync_job(force=False)
         b_res = self.execute_daily_briefing_job()
         c_res = self.execute_cadence_monitor_job(max_sources=max_sources)
         g_res = self.execute_closed_loop_gap_job()
@@ -414,6 +444,7 @@ class ProductionSchedulerDaemon:
 
         return {
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "statutory_sync_job": s_res,
             "briefing_job": b_res,
             "cadence_job": c_res,
             "gap_batch_job": g_res,
@@ -438,6 +469,10 @@ class ProductionSchedulerDaemon:
 
         while self.running:
             now = datetime.now(timezone.utc)
+            # Check biweekly/monthly statutory benchmark freshness daily (0 Firecrawl credits when fresh)
+            if self.last_statutory_sync_run is None or (now - self.last_statutory_sync_run).total_seconds() > 86400:
+                self.execute_statutory_benchmark_sync_job(force=False)
+
             # Run briefing around 07:00 UTC or if first run
             if self.last_briefing_time is None or (now.hour == 7 and (now - self.last_briefing_time).total_seconds() > 43200):
                 self.execute_daily_briefing_job()
