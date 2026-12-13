@@ -56,7 +56,8 @@ class FirecrawlConnector:
         self,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
-        budget_tracker: Optional[Any] = None
+        budget_tracker: Optional[Any] = None,
+        allow_simulation: Optional[bool] = None
     ):
         if api_key is None:
             self.api_key = os.getenv("FIRECRAWL_API_KEY", "")
@@ -69,6 +70,15 @@ class FirecrawlConnector:
         self.base_url = raw_base
         self.budget_tracker = budget_tracker
         self.client = httpx.Client(timeout=45.0)
+        if allow_simulation is not None:
+            self.allow_simulation = allow_simulation
+        else:
+            is_production = (
+                os.getenv("PYTHON_ENV", "").lower() == "production"
+                or os.getenv("ENVIRONMENT", "").lower() == "production"
+                or os.getenv("RENDER", "").lower() == "true"
+            )
+            self.allow_simulation = not is_production
 
     def is_configured(self) -> bool:
         """Determines if a valid API key is present."""
@@ -288,6 +298,23 @@ class FirecrawlConnector:
                     "success": False,
                     "error": err_msg
                 }
+
+        if not self.allow_simulation:
+            err_msg = (
+                "FIRECRAWL_API_KEY is not configured. Fail-closed mode is active in production "
+                "so simulated markdown is never persisted."
+            )
+            logger.error(f"Firecrawl v2 Scrape aborted for {url}: {err_msg}")
+            return {
+                "url": url,
+                "title": f"Unconfigured Firecrawl: {url}",
+                "description": "",
+                "markdown": "",
+                "metadata": {"statusCode": 503, "error": err_msg},
+                "status": 503,
+                "success": False,
+                "error": err_msg
+            }
 
         # Fallback simulation for offline testing / development
         logger.info(f"Simulating Firecrawl v2 scrape for URL: {url}")
@@ -544,8 +571,17 @@ For full details contact the relevant authority."""
 
                 if normalized:
                     return normalized
+                if not self.allow_simulation:
+                    return []
             except Exception as e:
+                if not self.allow_simulation:
+                    logger.error(f"Firecrawl v2 Map failed for {url}: {e}. Fail-closed mode active (no simulation fallback).")
+                    return []
                 logger.error(f"Firecrawl v2 Map failed for {url}: {e}. Falling back to simulation.")
+
+        if not self.allow_simulation:
+            logger.error(f"Firecrawl v2 Map aborted for {url}: FIRECRAWL_API_KEY is not configured in production.")
+            return []
 
         # Fallback simulation
         logger.info(f"Simulating Firecrawl v2 map for domain: {url}")
@@ -732,7 +768,14 @@ For full details contact the relevant authority."""
                 results.sort(key=lambda item: (self._authority_rank(item.get("url", "")), item.get("position") or 999))
                 return results[:limit]
             except Exception as e:
+                if not self.allow_simulation:
+                    logger.error(f"Firecrawl v2 Search failed for query '{query}': {e}. Fail-closed mode active (no simulation fallback).")
+                    return []
                 logger.error(f"Firecrawl v2 Search failed for query '{query}': {e}. Falling back to simulation.")
+
+        if not self.allow_simulation:
+            logger.error(f"Firecrawl v2 Search aborted for query '{query}': FIRECRAWL_API_KEY is not configured in production.")
+            return []
 
         # Fallback simulation for offline testing
         logger.info(f"Simulating Firecrawl v2 search for query: '{query}'")

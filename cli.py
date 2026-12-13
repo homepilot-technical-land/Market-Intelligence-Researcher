@@ -240,7 +240,9 @@ def main():
         # 1. MongoDB Status
         mongo_ok = pipeline.repo._connected and pipeline.repo.db_manager.db is not None
         if mongo_ok:
-            print(f"✓ MongoDB: CONNECTED (Database: '{pipeline.repo.db_manager.db_name}' on {pipeline.repo.db_manager.uri})")
+            import re
+            masked_uri = re.sub(r"://([^:@]+):([^@]+)@", r"://\1:***@", str(pipeline.repo.db_manager.uri or ""))
+            print(f"✓ MongoDB: CONNECTED (Database: '{pipeline.repo.db_manager.db_name}' on {masked_uri})")
         else:
             print(f"! MongoDB: OFFLINE (Operating with in-memory fallback - set MONGODB_URI in .env to connect live)")
 

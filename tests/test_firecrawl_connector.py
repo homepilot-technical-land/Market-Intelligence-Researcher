@@ -447,3 +447,29 @@ def test_mcp_instagram_direct_url_blocked_by_v2_policy():
     finally:
         firecrawl_conn.search = original_search
 
+
+def test_firecrawl_production_mode_fails_closed_without_simulation(monkeypatch):
+    monkeypatch.setenv("PYTHON_ENV", "production")
+
+    # 1. Missing API key in production must fail closed (never return simulated data)
+    unconfigured = FirecrawlConnector(api_key="")
+    assert unconfigured.allow_simulation is False
+
+    scrape_res = unconfigured.scrape_url("https://www.ccpc.ie/buying-a-home")
+    assert scrape_res["success"] is False
+    assert scrape_res["status"] == 503
+    assert scrape_res["markdown"] == ""
+
+    assert unconfigured.map_urls_rich("https://www.ccpc.ie") == []
+    assert unconfigured.search("Help to Buy Ireland") == []
+
+    # 2. Live API errors in production for map/search must also fail closed
+    configured = FirecrawlConnector(api_key="fc-live-prod-key")
+    mock_client = MagicMock()
+    mock_client.post.side_effect = RuntimeError("HTTP 502 Bad Gateway")
+    configured.client = mock_client
+
+    assert configured.map_urls_rich("https://www.ccpc.ie") == []
+    assert configured.search("Help to Buy Ireland") == []
+
+
